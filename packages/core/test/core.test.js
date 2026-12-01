@@ -678,6 +678,8 @@ test('a miner-side upstream failure is unpaid, other 5xx stay unknown', async ()
   const upstream = mockClient(() => Response.json({ error: 'upstream call failed: status 500', miner_id: '93138' }, { status: 500 }));
   const failed = await upstream.telegraph.minerAsk('93138', { intent });
   assert.equal(failed.chargeStatus, 'unpaid');
+  const upstream400 = mockClient(() => Response.json({ error: 'upstream error 400: bad url', miner_id: '190161' }, { status: 500 }));
+  assert.equal((await upstream400.telegraph.minerAsk('190161', { intent })).chargeStatus, 'unpaid');
   const other = mockClient(() => new Response('gateway down', { status: 502 }));
   assert.equal((await other.telegraph.minerAsk('93138', { intent })).chargeStatus, 'unknown');
 });

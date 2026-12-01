@@ -34,7 +34,7 @@ The three entries share miner selection, named-miner purchases, spending checks 
 
 | Item | Submission field |
 | --- | --- |
-| Network and integration | Configured Telegraph testnet reads and named-miner asks. [FILL: confirmed chain, chain ID and escrow/payment route] |
+| Network and integration | Telegraph testnet, measured on 2026-12-01 UTC. Named-miner asks go to `backend.telegraphprotocol.com/engine/ask/:minerId` with an Anjoman API key and are paid from the account's escrow (test USDC claimed from the Anjoman faucet on Sepolia, then deposited). Each paid answer returns a signal hash (public at `devnode.telegraphprotocol.com/engine/v1/signal/:hash`, keccak256 commitment over the payload) and a receipt (`rail: escrow`, `settlement: epoch`, `chain: telegraph`, amount in micro-USDC). |
 | Requests and answers | [FILL: redacted typed requests, ranked miner list, chosen IDs and answers] |
 | Purchase evidence | [FILL: live purchase count and counting rule, signal hashes, receipt hashes and lookup results] |
 | Ledger and result | [FILL: redacted JSONL, run ID, decision, reason and any unresolved charges] |

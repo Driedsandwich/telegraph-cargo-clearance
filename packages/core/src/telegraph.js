@@ -256,10 +256,10 @@ export class Telegraph {
         }
         if (!response.ok) {
           const message = await responseMessage(response);
-          // Measured on the testnet (2026-12-01): a miner-side "upstream call failed" 5xx carries no receipt
+          // Measured on the testnet (2026-12-01): a miner-side "upstream call failed" or "upstream error" 5xx carries no receipt
           // and the escrow's unbilled total did not move, so it is treated as unpaid rather than unknown.
           const minerFailed = response.status >= 500 && typeof message === 'string'
-            && /^upstream call failed/i.test(message);
+            && /^upstream (call failed|error)\b/i.test(message);
           return fail(httpKind(response.status), response.status, message ?? `HTTP ${response.status}`,
             minerFailed ? true : undefined);
         }

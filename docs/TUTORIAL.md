@@ -24,7 +24,7 @@ Config reports two passing tests and exits 0. The split-vote test runs a real lo
 
 ## Configure a testnet run
 
-1. Use the Anjoman testnet account and faucet instructions at [FILL: confirmed account and faucet URLs]. Claim test USDC, fund the escrow used by your key and check the available balance. Record [FILL: confirmed network, chain ID and escrow/payment route]. The external setup steps and chain are unconfirmed here.
+1. Create an Anjoman account at https://anjoman.ai/, claim test USDC at https://anjoman.ai/dashboard/faucet (5 USDC per account every 24 hours, no real value), deposit it to escrow from the same page (**Add to escrow**), and create a key at https://anjoman.ai/dashboard/api-keys. Calls made with the key are paid from the escrow balance; `GET /engine/escrow/balance` with the key shows `effectiveBalance` and `unbilled`. Receipts come back with `rail: escrow`, `settlement: epoch` and `chain: telegraph`.
 2. Create a testnet API key. Read it into the app's server or CLI environment. The client uses bearer authentication for backend requests. Keep the key out of browser code, task inputs, repositories, screenshots and shared logs. Use public or synthetic inputs.
 3. Set the bid-check limits in that same environment. Choose a writable ledger directory and keep it for the later lookup. Record the effective limits with the run.
 
