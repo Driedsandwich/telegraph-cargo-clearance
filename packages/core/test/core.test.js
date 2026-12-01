@@ -9,7 +9,7 @@ import { Ledger } from '../src/ledger.js';
 import { pickMiners } from '../src/pick_miners.js';
 import { Telegraph } from '../src/telegraph.js';
 
-const apiKey = 'anjoman_TESTKEY123456';
+const apiKey = 'anj_FAKE1';
 const intent = 'CRYPTO_PRICE_USD';
 const params = { symbol: 'BTC' };
 const price = { name: 'price_usd', kind: 'number', absTol: 2 };
