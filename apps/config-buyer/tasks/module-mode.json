@@ -1,0 +1,13 @@
+{
+  "id": "module-mode",
+  "title": "Load .js as an ES module",
+  "question": "In Node.js 22, which exact string value for the package.json type field makes a .js file with an export load as an ES module: module, commonjs, or esm?",
+  "fixture": "module-mode",
+  "candidates": ["module", "commonjs", "esm"],
+  "apply": { "kind": "json-field", "file": "package.json", "field": "type" },
+  "verify": {
+    "command": ["node", "--no-experimental-detect-module", "check.cjs"],
+    "exitCode": 0,
+    "stdoutIncludes": ["ES module export: 42"]
+  }
+}

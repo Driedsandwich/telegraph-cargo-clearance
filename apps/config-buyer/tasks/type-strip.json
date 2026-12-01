@@ -1,0 +1,13 @@
+{
+  "id": "type-strip",
+  "title": "Run typed TypeScript directly",
+  "question": "On Node.js 22, which exact CLI flag enables built-in type stripping for a .ts file when it has been disabled? Choose one of --experimental-strip-types, --experimental-transform-type, or --type-strip.",
+  "fixture": "type-strip",
+  "candidates": ["--experimental-strip-types", "--experimental-transform-type", "--type-strip"],
+  "apply": { "kind": "flag" },
+  "verify": {
+    "command": ["node", "--no-experimental-strip-types", "$candidate", "sample.ts"],
+    "exitCode": 0,
+    "stdoutIncludes": ["type stripping ran: 42"]
+  }
+}

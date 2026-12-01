@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Config Buyer</title>
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top"><div class="wrap masthead">
+    <strong>Config Buyer</strong><span class="network">Telegraph testnet</span>
+  </div></header>
+  <main class="wrap">
+    <h1>Buy and verify a Node 22 setting</h1>
+    <section class="metrics" aria-label="Run summary" aria-live="polite">
+      <div class="metric"><span>Decision</span><strong id="decision">Ready</strong><small id="decision-detail">Choose a task</small></div>
+      <div class="metric"><span>Run spend</span><strong id="spend">—</strong><small>test USDC</small></div>
+      <div class="metric"><span>Cost per verified configuration</span><strong id="ratio">—</strong><small id="ratio-detail">test USDC</small></div>
+    </section>
+    <section class="panel">
+      <h2>Task</h2>
+      <form id="run-form">
+        <div class="controls">
+          <label for="task">Catalogue task<select id="task" required disabled><option>Loading catalogue…</option></select></label>
+          <button id="run" type="submit" disabled>Buy and verify</button>
+        </div>
+        <p class="question" id="question"></p>
+        <details id="custom">
+          <summary>Paste task JSON</summary>
+          <label for="task-json">Custom task<textarea id="task-json" rows="8" maxlength="12000" spellcheck="false"></textarea></label>
+          <p>Use a task object from the catalogue as a template. The question is sent publicly to Telegraph. Use public technical details only.</p>
+          <button id="template" type="button" class="secondary" disabled>Copy selected task into editor</button>
+        </details>
+        <p id="feedback" class="feedback" role="status">Loading saved runs and task catalogue…</p>
+      </form>
+    </section>
+    <section class="panel">
+      <div class="section-head"><h2>Purchases</h2><span id="purchase-summary">No run selected</span></div>
+      <div class="table-scroll"><table>
+        <thead><tr><th scope="col">Step and intent</th><th scope="col">Miner</th><th scope="col">Value and candidate</th><th scope="col">Field status</th><th scope="col">Test USDC</th><th scope="col">Signal and receipts</th></tr></thead>
+        <tbody id="purchases"></tbody>
+      </table></div>
+      <p id="purchases-empty" class="empty">Paid answers and their receipts will appear here.</p>
+    </section>
+    <section class="panel">
+      <h2>Local verification</h2>
+      <p id="check-meta" class="empty">Each candidate runs in a fresh temporary copy.</p>
+      <ul id="issues" class="issues" hidden></ul>
+      <div id="checks"></div>
+    </section>
+    <section class="panel">
+      <div class="section-head"><h2>Cost leaderboard</h2><span id="lifetime"></span></div>
+      <ul id="leaderboard" class="rows"><li class="empty">No recorded runs.</li></ul>
+    </section>
+    <section class="panel">
+      <h2>Recent runs</h2>
+      <ul id="recent" class="rows"><li class="empty">No saved runs.</li></ul>
+    </section>
+  </main>
+</body>
+</html>

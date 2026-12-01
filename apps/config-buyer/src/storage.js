@@ -1,0 +1,111 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const dataDir = () => resolve(process.env.CONFIG_BUYER_DATA_DIR ||
+  fileURLToPath(new URL('../', import.meta.url)));
+
+const usd = (amount) => Number(amount.toPrecision(15));
+const runIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const stores = new Map();
+
+/** @param {string} root @param {string} id */
+function readRecords(root, id) {
+  if (!runIdPattern.test(id)) return [];
+  let contents;
+  try {
+    contents = readFileSync(join(root, 'runs', `${id}.jsonl`), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  const lines = contents.split('\n');
+  // A writer can be interrupted before the last line is complete.
+  lines.pop();
+  return lines.filter(Boolean).map((line) => JSON.parse(line));
+}
+
+/** @param {string} root */
+function allRuns(root) {
+  let files;
+  try {
+    files = readdirSync(join(root, 'runs')).filter((file) => file.endsWith('.jsonl'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  return files.map((file) => readRecords(root, file.slice(0, -6)))
+    .filter(([start]) => start?.step === 'start');
+}
+
+/** @param {object[]} records */
+function paidEvents(records) {
+  return records.filter((record) => record.step === 'minerAsk' && record.ok === true);
+}
+
+/** @param {string} root */
+export function dayStore(root) {
+  const key = resolve(root);
+  if (!stores.has(key)) {
+    const days = new Map();
+    stores.set(key, {
+      get(day) {
+        if (!days.has(day)) {
+          let amount = 0;
+          for (const records of allRuns(key)) {
+            for (const event of paidEvents(records)) {
+              const at = event.params?.recordedAt ?? records[0].at;
+              if (at.slice(0, 10) === day) amount += event.costUsd;
+            }
+          }
+          days.set(day, usd(amount));
+        }
+        return days.get(day);
+      },
+      set(day, amount) { days.set(day, amount); },
+    });
+  }
+  return stores.get(key);
+}
+
+/** @param {{ totalCostUsd: number, verifiedCount: number }} totals */
+function withRatio(totals) {
+  const totalCostUsd = usd(totals.totalCostUsd);
+  return { ...totals, totalCostUsd,
+    costPerVerifiedUsd: totals.verifiedCount ? usd(totalCostUsd / totals.verifiedCount) : null };
+}
+
+/** @param {string} root */
+export function dashboard(root) {
+  const counts = { totalCostUsd: 0, verifiedCount: 0, runCount: 0 };
+  const byTask = new Map();
+  const recentRuns = [];
+  for (const records of allRuns(root)) {
+    const { input, runId, at } = records[0];
+    const summary = records.findLast(({ step }) => step === 'close')?.summary;
+    const totalCostUsd = usd(paidEvents(records).reduce((sum, { costUsd }) => sum + costUsd, 0));
+    const verified = typeof summary?.verifiedCandidate === 'string' ? 1 : 0;
+    const { id: taskId, title } = input.task;
+    const group = byTask.get(taskId) ?? { taskId, title, totalCostUsd: 0, verifiedCount: 0, runCount: 0 };
+    group.totalCostUsd += totalCostUsd;
+    group.verifiedCount += verified;
+    group.runCount++;
+    byTask.set(taskId, group);
+    counts.totalCostUsd += totalCostUsd;
+    counts.verifiedCount += verified;
+    counts.runCount++;
+    if (summary) recentRuns.push({ runId, at, title, decision: summary.decision, totalCostUsd });
+  }
+
+  recentRuns.sort((a, b) => b.at.localeCompare(a.at) || b.runId.localeCompare(a.runId));
+  const ranking = [...byTask.values()].map(withRatio).sort((a, b) =>
+    (a.costPerVerifiedUsd ?? Infinity) - (b.costPerVerifiedUsd ?? Infinity) || a.taskId.localeCompare(b.taskId));
+  return { leaderboard: { ...withRatio(counts), byTask: ranking }, recentRuns: recentRuns.slice(0, 20) };
+}
+
+/** @param {string} root @param {string} id */
+export function getRun(root, id) {
+  const records = readRecords(root, id);
+  const result = records.findLast(({ step }) => step === 'close')?.summary;
+  return result ? { ...result, ...dashboard(root) } : null;
+}

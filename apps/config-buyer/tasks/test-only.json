@@ -1,0 +1,14 @@
+{
+  "id": "test-only",
+  "title": "Run only focused node:test tests",
+  "question": "In Node.js 22, which exact node:test CLI flag tells the test runner to execute only tests marked with test.only: --test-only, --only, or --test-name-pattern=ordinary?",
+  "fixture": "test-only",
+  "candidates": ["--test-only", "--only", "--test-name-pattern=ordinary"],
+  "apply": { "kind": "flag" },
+  "verify": {
+    "command": ["node", "--experimental-test-isolation=none", "$candidate", "--test", "sample.test.cjs"],
+    "exitCode": 0,
+    "stdoutIncludes": ["body: focused"],
+    "stdoutExcludes": ["body: ordinary"]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "id": "heap-limit",
+  "title": "Set V8 old space to 128 MiB",
+  "question": "Which exact CLI argument for Node.js 22 sets V8's maximum old-space size to 128 MiB: --max-old-space-size=128, --max-semi-space-size=16, or --max-old-space=128?",
+  "fixture": "heap-limit",
+  "candidates": ["--max-old-space-size=128", "--max-semi-space-size=16", "--max-old-space=128"],
+  "apply": { "kind": "flag" },
+  "verify": {
+    "command": ["node", "--max-old-space-size=256", "--max-semi-space-size=4", "$candidate", "sample.cjs"],
+    "exitCode": 0,
+    "stdoutIncludes": ["heap limit matches 128 MiB old space"]
+  }
+}

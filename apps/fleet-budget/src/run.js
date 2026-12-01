@@ -1,0 +1,256 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { Budget } from '../../../packages/core/src/budget.js';
+import { crossCheck } from '../../../packages/core/src/crosscheck.js';
+import { Ledger } from '../../../packages/core/src/ledger.js';
+import { pickMiners } from '../../../packages/core/src/pick_miners.js';
+import { Telegraph } from '../../../packages/core/src/telegraph.js';
+import { fixtureFetch } from './fixture.js';
+import { validateInput } from './input.js';
+import { MACHINES, chooseAction, makeRequest } from './machines.js';
+import { openMachine } from './processes.js';
+import { resolveWeather } from './weather.js';
+
+const BID_USD = 0.01;
+const usd = (value) => Number(value.toPrecision(15));
+const money = (value) => `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+const budgetReasons = {
+  per_call: 'Per-call cap cannot cover the miner bid.',
+  per_run: 'Shared run budget cannot cover the miner bid.',
+  per_day: 'UTC daily cap cannot cover the miner bid.',
+  provider_limit: 'A prior response exceeded the miner bid.',
+};
+
+/** @param {string} reason */
+function noEvidence(reason) {
+  return { value: null, verdict: 'UNKNOWN', reason };
+}
+
+export function ledgerDirectory() {
+  return process.env.FLEET_LEDGER_DIR || (process.env.VERCEL ? join(tmpdir(), 'fleet-budget') : process.cwd());
+}
+
+/** @param {string} id @param {string} [directory] */
+export function readRun(id, directory = ledgerDirectory()) {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return null;
+  try {
+    const lines = readFileSync(join(directory, 'runs', `${id}.jsonl`), 'utf8').trimEnd().split('\n');
+    const last = JSON.parse(lines.at(-1));
+    return last.step === 'close' && last.summary?.runId === id ? last.summary : null;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function outcomeForCheck(machine, result, field, unit, scale, events) {
+  const { value, verdict } = result.fields[field];
+  const failed = events.find((event) => !event.ok || event.costUsd > BID_USD);
+  if (failed) {
+    const cause = budgetReasons[failed.reason] ?? (
+      failed.ok ? 'The reported cost exceeded the bid.' : `Purchase failed (${failed.kind}).`
+    );
+    return noEvidence(`${machine.subject} input from miner ${failed.minerId} could not be used. ${cause}`);
+  }
+  if (verdict === 'UNKNOWN') {
+    const unusable = result.fields[field].values.find((answer) => answer.status !== 'ok' || !Number.isFinite(answer.value));
+    return { verdict, value, reason: `${machine.subject} input from miner ${unusable?.minerId ?? 'unknown'} was missing or invalid.` };
+  }
+  if (verdict === 'DISAGREE') {
+    return { verdict, value, reason: `${machine.subject} readings disagree across the selected miners.` };
+  }
+  return { verdict, value, scale, reason: `${machine.subject} cross-check returned ${value} ${unit}.` };
+}
+
+/**
+ * Single owner of all spending and ledger writes for a fleet run.
+ * @param {unknown} rawInput
+ * @param {{
+ *   mode?: 'fixture' | 'testnet', fetchImpl?: typeof fetch, directory?: string,
+ *   daySpendStore?: import('../../../packages/core/src/budget.js').DaySpendStore,
+ *   forkImpl?: typeof import('node:child_process').fork
+ * }} [options]
+ */
+export async function runFleet(rawInput, {
+  mode = process.env.FLEET_MODE || 'fixture', fetchImpl, directory = ledgerDirectory(), daySpendStore, forkImpl,
+} = {}) {
+  const input = validateInput(rawInput);
+  if (!['fixture', 'testnet'].includes(mode)) throw new Error('FLEET_MODE must be fixture or testnet.');
+  const runCap = Math.min(input.budgetUsd, Number(process.env.BUDGET_PER_RUN_USD?.trim() || 0.30));
+  // The fixture token stays inside an in-memory transport. Live credentials come from the environment.
+  const telegraph = mode === 'fixture'
+    ? new Telegraph({ apiKey: 'offline-fixture-token', fetchImpl: fetchImpl ?? fixtureFetch(input.scenario) })
+    : new Telegraph({ fetchImpl });
+  const budget = new Budget({ perRunUsd: runCap }, daySpendStore);
+  const ledger = new Ledger(directory);
+  const runId = randomUUID();
+  const machines = [];
+  const receipts = [];
+  let spend = 0;
+  let providerExceededBid = false;
+
+  /** @param {import('./machines.js').MachineId} id */
+  async function runMachine(id, session) {
+    const machine = MACHINES[id];
+    const settings = input.machines[id];
+    const expected = makeRequest(id, settings);
+    const maxPriceUsd = usd(BID_USD * machine.miners);
+    const base = { id, label: machine.label, pid: session?.pid ?? null, request: expected,
+      minerCount: machine.miners, quotaUsd: settings.quotaUsd, maxPriceUsd };
+    const location = { params: expected.params, field: machine.field ?? null, unit: machine.unit ?? null };
+
+    function stop(status, code, reason, { params, field, unit } = location) {
+      ledger.add({ step: `${id}.request`, intent: expected.intent, params, minerId: null,
+        ok: false, kind: status === 'refused' ? 'request_refused' : 'request_failed', reason: `${code}: ${reason}` });
+      return { status, code, reason, field, unit, costUsd: 0, evidence: noEvidence(`${machine.subject} input unavailable. ${reason}`) };
+    }
+
+    async function route(request) {
+      const loss = money(request.estimatedLossUsd);
+      const price = money(maxPriceUsd);
+      if (request.estimatedLossUsd <= maxPriceUsd) {
+        return stop('refused', 'value', `Estimated loss ${loss} must exceed the ${price} maximum bid.`);
+      }
+      if (settings.quotaUsd < maxPriceUsd) {
+        return stop('refused', 'quota', `Machine quota ${money(settings.quotaUsd)} cannot cover the ${price} maximum bid.`);
+      }
+      if (providerExceededBid) return stop('refused', 'provider_limit', budgetReasons.provider_limit);
+      if (usd(spend + maxPriceUsd) > runCap) {
+        return stop('refused', 'per_run', `Shared run budget has ${money(usd(runCap - spend))} left. This check needs ${price}.`);
+      }
+      const allowance = budget.canSpend(BID_USD);
+      if (!allowance.allowed) return stop('refused', allowance.reason, budgetReasons[allowance.reason]);
+      if (mode === 'testnet' && !process.env.TELEGRAPH_API_KEY) {
+        return stop('failed', 'missing_key', 'Set TELEGRAPH_API_KEY in the router environment for testnet purchases.');
+      }
+
+      const resolved = id === 'drone' ? await resolveWeather(telegraph, request.intent, request.params.site) : location;
+      if (!resolved) return stop('failed', 'weather_schema', 'The public weather schema does not expose a supported location and numeric temperature with units.');
+      const { params, field, unit, scale } = resolved;
+      let minerIds;
+      try {
+        minerIds = await pickMiners(telegraph, request.intent, machine.miners, runId);
+      } catch {
+        return stop('failed', 'miner_discovery', 'The public miner list was unavailable.', resolved);
+      }
+      if (minerIds.length !== machine.miners || new Set(minerIds.map(String)).size !== machine.miners
+          || minerIds.some((minerId) => !(typeof minerId === 'string' && minerId.trim()) && !Number.isFinite(minerId))) {
+        return stop('failed', 'insufficient_miners', `The check requires ${machine.miners} distinct miners.`, resolved);
+      }
+
+      const approval = `Estimated loss ${loss} exceeds the ${price} maximum bid.`;
+      const events = [];
+      const result = await crossCheck({
+        telegraph: {
+          async minerAsk(minerId, question) {
+            if (providerExceededBid) return { ok: false, kind: 'budget_refused', reason: 'provider_limit' };
+            const purchase = await telegraph.minerAsk(minerId, question);
+            if (!purchase.ok) return purchase;
+            const value = purchase.result?.[field];
+            return {
+              ...purchase,
+              signalHash: typeof purchase.signalHash === 'string' && purchase.signalHash ? purchase.signalHash : null,
+              payments: Array.isArray(purchase.payments)
+                ? purchase.payments.filter((payment) => typeof payment?.receipt_hash === 'string') : [],
+              result: { [field]: Number.isFinite(value) && (id !== 'rover' || value >= 0) ? value : null },
+              fieldStatus: typeof purchase.fieldStatus?.[field] === 'string' ? { [field]: purchase.fieldStatus[field] } : {},
+            };
+          },
+        },
+        budget,
+        ledger: {
+          add(event) {
+            const step = `${id}.${event.step}`;
+            if (event.ok && event.costUsd > BID_USD) providerExceededBid = true;
+            const reason = event.ok
+              ? (event.costUsd > BID_USD ? `${approval} Reported cost exceeded the bid.` : approval)
+              : event.reason ?? event.kind;
+            ledger.add({ ...event, step, reason });
+            events.push({ ...event, reason });
+          },
+        },
+        intent: request.intent, params, minerIds, fields: [{
+          name: field, kind: 'number', absTol: scale === 'F' ? machine.absTol * 9 / 5 : machine.absTol,
+        }],
+        minAnswers: machine.miners, estimateUsd: BID_USD,
+      });
+
+      spend = usd(spend + result.totalCostUsd);
+      for (const event of events.filter(({ ok }) => ok)) {
+        const answer = result.fields[field].values.find(({ minerId }) => minerId === event.minerId);
+        receipts.push({
+          step: `${id}.minerAsk`, intent: request.intent, minerId: event.minerId, value: answer.value,
+          unit, fieldStatus: answer.status, costUsd: event.costUsd, signalHash: event.signalHash,
+          receiptHashes: event.receiptHashes,
+        });
+      }
+      const evidence = outcomeForCheck(machine, result, field, unit, scale, events);
+      const refused = events.every((event) => event.kind === 'budget_refused');
+      const bought = result.purchases.length > 0;
+      return {
+        status: bought ? 'bought' : refused ? 'refused' : 'failed',
+        code: bought ? 'approved' : refused ? events[0].reason : 'purchase_failed',
+        reason: bought ? approval : evidence.reason,
+        field, unit, costUsd: result.totalCostUsd, evidence,
+      };
+    }
+
+    let request;
+    try {
+      request = (await session?.exchange({ type: 'start', input: settings }, 'request'))?.request;
+    } catch {
+      // The machine's safe default also covers an unavailable worker.
+    }
+    const routed = isDeepStrictEqual(request, expected)
+      ? await route(request)
+      : stop('failed', 'worker_request', 'The machine could not send a valid IPC request.');
+
+    const { evidence, status, code, reason, costUsd, field, unit } = routed;
+    let outcome;
+    if (request && code !== 'worker_request') {
+      try {
+        const reply = await session.exchange({ type: 'evidence', evidence }, 'outcome');
+        if (isDeepStrictEqual(reply.outcome, chooseAction(id, evidence))) outcome = reply.outcome;
+      } catch {
+        // Require a confirmed action from the simulation process.
+      }
+    }
+    if (!outcome && code !== 'worker_request') {
+      ledger.add({ step: `${id}.outcome`, intent: expected.intent, params: expected.params, minerId: null,
+        ok: false, kind: 'worker_outcome', reason: 'The machine did not confirm its action over IPC.' });
+    }
+    const confirmed = outcome ?? chooseAction(id, noEvidence(code === 'worker_request'
+      ? evidence.reason : `${machine.subject} decision held because the machine did not confirm its action over IPC.`));
+    return { ...base, router: { status, code, reason }, field, unit, ...confirmed,
+      value: evidence.value, verdict: evidence.verdict, costUsd };
+  }
+
+  ledger.start(runId, { mode, input });
+  const sessions = new Map();
+  let result;
+  try {
+    for (const id of Object.keys(MACHINES)) {
+      try {
+        sessions.set(id, openMachine(id, forkImpl));
+      } catch {
+        sessions.set(id, null);
+      }
+    }
+    for (const [id, session] of sessions) machines.push(await runMachine(id, session));
+    const usefulOutcomes = machines.filter(({ useful }) => useful).length;
+    result = {
+      runId, network: 'testnet', mode, scenario: input.scenario,
+      budget: { requestedUsd: input.budgetUsd, limitUsd: runCap, spentUsd: spend,
+        remainingUsd: Math.max(0, usd(runCap - spend)) },
+      usefulOutcomes, costPerUsefulOutcomeUsd: usefulOutcomes ? usd(spend / usefulOutcomes) : null,
+      machines, receipts,
+    };
+    return result;
+  } finally {
+    await Promise.all([...sessions.values()].map((session) => session?.close()));
+    ledger.close(result ?? { interrupted: true, totalCostUsd: spend });
+  }
+}

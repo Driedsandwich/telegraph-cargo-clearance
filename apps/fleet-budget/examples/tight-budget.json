@@ -1,0 +1,23 @@
+{
+  "budgetUsd": 0.02,
+  "scenario": "tight-budget",
+  "machines": {
+    "rover": {
+      "origin": "Port of Long Beach",
+      "destination": "Long Beach Convention Center",
+      "quotaUsd": 0.02,
+      "estimatedLossUsd": 0.45
+    },
+    "station": {
+      "node_or_zone": "CAISO SP15",
+      "interval_start": "2026-07-15T17:00:00Z",
+      "quotaUsd": 0.03,
+      "estimatedLossUsd": 0.30
+    },
+    "drone": {
+      "site": "Long Beach Airport, CA",
+      "quotaUsd": 0.02,
+      "estimatedLossUsd": 0.25
+    }
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fleet run API response",
+  "oneOf": [
+    { "$ref": "#/$defs/run" },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error"],
+      "properties": { "error": { "type": "string" } }
+    }
+  ],
+  "$defs": {
+    "money": { "type": "number", "minimum": 0 },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runId", "network", "mode", "scenario", "budget", "usefulOutcomes", "costPerUsefulOutcomeUsd", "machines", "receipts"],
+      "properties": {
+        "runId": { "type": "string", "format": "uuid" },
+        "network": { "const": "testnet" },
+        "mode": { "enum": ["fixture", "testnet"] },
+        "scenario": { "enum": ["balanced", "tight-budget", "guardrails"] },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requestedUsd", "limitUsd", "spentUsd", "remainingUsd"],
+          "properties": {
+            "requestedUsd": { "$ref": "#/$defs/money" },
+            "limitUsd": { "$ref": "#/$defs/money" },
+            "spentUsd": { "$ref": "#/$defs/money" },
+            "remainingUsd": { "$ref": "#/$defs/money" }
+          }
+        },
+        "usefulOutcomes": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "costPerUsefulOutcomeUsd": { "oneOf": [{ "$ref": "#/$defs/money" }, { "type": "null" }] },
+        "machines": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/machine" },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "receipts": { "type": "array", "items": { "$ref": "#/$defs/receipt" }, "maxItems": 7 }
+      }
+    },
+    "intent": { "enum": ["ROUTE_ETA_GENERAL", "GRID_POWER_PRICE_GENERAL", "WEATHER_CHECK_TEMPERATURE"] },
+    "machine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "pid", "request", "minerCount", "quotaUsd", "maxPriceUsd", "router", "field", "unit", "action", "explanation", "useful", "value", "verdict", "costUsd"],
+      "properties": {
+        "id": { "enum": ["rover", "station", "drone"] },
+        "label": { "type": "string" },
+        "pid": { "type": ["integer", "null"] },
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["intent", "params", "decision", "safeAction", "estimatedLossUsd"],
+          "properties": {
+            "intent": { "$ref": "#/$defs/intent" },
+            "params": { "type": "object", "additionalProperties": { "type": "string" } },
+            "decision": { "type": "string" },
+            "safeAction": { "type": "string" },
+            "estimatedLossUsd": { "$ref": "#/$defs/money" }
+          }
+        },
+        "minerCount": { "enum": [2, 3] },
+        "quotaUsd": { "$ref": "#/$defs/money" },
+        "maxPriceUsd": { "$ref": "#/$defs/money" },
+        "router": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "code", "reason"],
+          "properties": {
+            "status": { "enum": ["bought", "refused", "failed"] },
+            "code": { "type": "string" },
+            "reason": { "type": "string" }
+          }
+        },
+        "field": { "type": ["string", "null"] },
+        "unit": { "type": ["string", "null"] },
+        "action": { "type": "string" },
+        "explanation": { "type": "string" },
+        "useful": { "type": "boolean" },
+        "value": { "type": ["number", "null"] },
+        "verdict": { "enum": ["AGREE", "DISAGREE", "UNKNOWN"] },
+        "costUsd": { "$ref": "#/$defs/money" }
+      }
+    },
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "intent", "minerId", "value", "unit", "fieldStatus", "costUsd", "signalHash", "receiptHashes"],
+      "properties": {
+        "step": { "type": "string" },
+        "intent": { "$ref": "#/$defs/intent" },
+        "minerId": { "type": ["string", "number"] },
+        "value": { "type": ["number", "null"] },
+        "unit": { "type": "string" },
+        "fieldStatus": { "type": "string" },
+        "costUsd": { "$ref": "#/$defs/money" },
+        "signalHash": { "type": ["string", "null"] },
+        "receiptHashes": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cargo Clearance — Desk mockup</title>
+  <link rel="stylesheet" href="./app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <span class="brand">Cargo Clearance</span>
+      <span class="network">Telegraph testnet</span>
+    </div>
+  </header>
+  <main class="page">
+    <div class="page-heading">
+      <h1>Cargo desk</h1>
+      <p>Screen a cargo ticket and account for every intelligence purchase.</p>
+    </div>
+    <div class="workspace">
+      <section class="panel result" aria-labelledby="result-title">
+        <div class="result-top">
+          <div>
+            <h2 id="result-title">Desk decision</h2>
+            <p class="decision" data-state="CLEAR">CLEAR</p>
+          </div>
+          <span class="result-note">Example result · no spend</span>
+        </div>
+        <p class="result-reason">All required checks agreed on clearance.</p>
+        <dl class="metrics">
+          <div class="primary"><dt>Intelligence spend</dt><dd>0.050000 <small>test USDC</small></dd></div>
+          <div class="primary"><dt>Intelligence per ton</dt><dd>0.000010 <small>test USDC / t</small></dd></div>
+          <div><dt>Desk margin</dt><dd>12.00 <small>USD / t</small></dd></div>
+          <div><dt>Margin after intelligence</dt><dd>11.999990 <small>USD / t*</small></dd></div>
+          <div><dt>Cost per useful outcome</dt><dd>0.025000 <small>test USDC</small></dd></div>
+        </dl>
+        <p class="metric-note">* Uses test spend at face value. Useful outcomes: 2 of 2 checks.</p>
+      </section>
+      <section class="panel ticket" aria-labelledby="ticket-title">
+        <div class="section-head">
+          <h2 id="ticket-title">Cargo ticket</h2>
+          <p>Use public company, vessel and port names only.</p>
+        </div>
+        <form>
+          <label class="example">Example ticket
+            <select>
+              <option>Open corridor</option><option>Sanctions screening</option>
+              <option>Zero tons</option><option>Unresolved corridor</option>
+            </select>
+          </label>
+          <div class="form-grid">
+            <label>Commodity<input value="Iron ore fines" required></label>
+            <label>Tons<input type="number" value="5000" required></label>
+            <label class="wide">Counterparty<input value="Rio Tinto" required></label>
+            <label class="wide">Vessel <span class="optional">optional</span><input placeholder="Public vessel name"></label>
+            <label>Load port<input value="Port Hedland" required></label>
+            <label>Discharge port<input value="Qingdao" required></label>
+            <label class="wide">Laycan date<input type="date" value="2026-11-27" required></label>
+            <label>Buy USD / t<input type="number" value="100" required></label>
+            <label>Sell USD / t<input type="number" value="112" required></label>
+          </div>
+          <button type="button">Run checks</button>
+        </form>
+      </section>
+      <section class="panel details" aria-labelledby="evidence-title">
+        <div class="section-head">
+          <h2 id="evidence-title">Check evidence</h2>
+          <p>5 purchases</p>
+        </div>
+        <ul class="checks">
+          <li><div class="check-top"><strong>Counterparty · Rio Tinto</strong><span class="check-state" data-state="CLEAR">AGREE · CLEAR</span></div><p>Miners agreed on no sanctions match.</p></li>
+          <li><div class="check-top"><strong>Corridor · Port Hedland to Qingdao</strong><span class="check-state" data-state="CLEAR">AGREE · CLEAR</span></div><p>Miners agreed shipping is open.</p></li>
+        </ul>
+        <table class="evidence">
+          <thead><tr><th scope="col">Step / intent</th><th scope="col">Miner</th><th scope="col">Answer / status</th><th scope="col" class="number">Test USDC</th><th scope="col">Signal / receipts</th></tr></thead>
+          <tbody>
+            <tr><td data-label="Step / intent"><strong>Counterparty</strong><small>SANCTIONS_SCREENING_MATCH_GENERAL</small></td><td data-label="Miner">screen-08</td><td data-label="Answer / status">false<small>ok · No matches found</small></td><td data-label="Test USDC" class="number">0.010000</td><td data-label="Signal / receipts"><code>0x1ecc…028c</code><small><code>0x26ea…e062</code></small></td></tr>
+            <tr><td data-label="Step / intent"><strong>Counterparty</strong><small>SANCTIONS_SCREENING_MATCH_GENERAL</small></td><td data-label="Miner">screen-14</td><td data-label="Answer / status">false<small>ok · No matches found</small></td><td data-label="Test USDC" class="number">0.010000</td><td data-label="Signal / receipts"><code>0x9c4f…39a1</code><small><code>0xdb62…e8b4</code></small></td></tr>
+            <tr><td data-label="Step / intent"><strong>Counterparty</strong><small>SANCTIONS_SCREENING_MATCH_GENERAL</small></td><td data-label="Miner">screen-23</td><td data-label="Answer / status">false<small>ok · No matches found</small></td><td data-label="Test USDC" class="number">0.010000</td><td data-label="Signal / receipts"><code>0x6aad…82ed</code><small><code>0x7df4…ac07</code></small></td></tr>
+            <tr><td data-label="Step / intent"><strong>Corridor</strong><small>EVENT_OUTCOME_RESOLUTION_GENERAL</small></td><td data-label="Miner">event-03</td><td data-label="Answer / status">no<small>ok</small></td><td data-label="Test USDC" class="number">0.010000</td><td data-label="Signal / receipts"><code>0x826a…00b1</code><small><code>0xd2c4…86f9</code></small></td></tr>
+            <tr><td data-label="Step / intent"><strong>Corridor</strong><small>EVENT_OUTCOME_RESOLUTION_GENERAL</small></td><td data-label="Miner">event-16</td><td data-label="Answer / status">no<small>ok</small></td><td data-label="Test USDC" class="number">0.010000</td><td data-label="Signal / receipts"><code>0x05ab…7c1a</code><small><code>0x3cf2…6ff1</code></small></td></tr>
+          </tbody>
+        </table>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

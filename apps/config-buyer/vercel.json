@@ -1,0 +1,8 @@
+{
+  "functions": {
+    "api/run.js": {
+      "includeFiles": "{tasks,fixtures}/**",
+      "maxDuration": 180
+    }
+  }
+}

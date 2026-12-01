@@ -1,0 +1,13 @@
+{
+  "id": "warning-trace",
+  "title": "Print a warning stack trace",
+  "question": "In Node.js 22, which exact CLI flag prints a stack trace for an ordinary process.emitWarning warning: --trace-warnings, --trace-deprecation, or --no-warnings?",
+  "fixture": "warning-trace",
+  "candidates": ["--trace-warnings", "--trace-deprecation", "--no-warnings"],
+  "apply": { "kind": "flag" },
+  "verify": {
+    "command": ["node", "$candidate", "sample.cjs"],
+    "exitCode": 0,
+    "stderrIncludes": ["Warning: fixture warning", "at emitFixtureWarning"]
+  }
+}

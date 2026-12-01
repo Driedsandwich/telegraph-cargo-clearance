@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cargo Clearance</title>
+  <link rel="stylesheet" href="./app.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <span class="brand">Cargo Clearance</span>
+      <span class="network">Telegraph testnet</span>
+    </div>
+  </header>
+  <main class="page">
+    <div class="page-heading">
+      <h1>Cargo desk</h1>
+      <p>Screen a cargo ticket and account for every intelligence purchase.</p>
+    </div>
+    <div class="workspace">
+      <section class="panel result" aria-labelledby="result-title">
+        <div class="result-top">
+          <div>
+            <h2 id="result-title">Desk decision</h2>
+            <p id="decision" class="decision">READY</p>
+          </div>
+          <span id="run-reference" class="result-note" hidden></span>
+        </div>
+        <p id="reason" class="result-reason" role="status" aria-atomic="true">Run the ticket to get a clearance decision.</p>
+        <dl class="metrics">
+          <div class="primary"><dt>Intelligence spend</dt><dd><span id="total-cost">—</span> <small>test USDC</small></dd></div>
+          <div class="primary"><dt>Intelligence per ton</dt><dd><span id="cost-per-ton">—</span> <small>test USDC / t</small></dd></div>
+          <div><dt>Desk margin</dt><dd><span id="desk-margin">—</span> <small>USD / t</small></dd></div>
+          <div><dt>Margin after intelligence</dt><dd><span id="net-margin">—</span> <small>USD / t*</small></dd></div>
+          <div><dt>Cost per useful outcome</dt><dd><span id="cost-per-outcome">—</span> <small>test USDC</small></dd></div>
+        </dl>
+        <p class="metric-note">* Uses test spend at face value.<span id="useful-count"></span></p>
+      </section>
+      <section class="panel ticket" aria-labelledby="ticket-title">
+        <div class="section-head">
+          <h2 id="ticket-title">Cargo ticket</h2>
+          <p>Use public company, vessel and port names only.</p>
+        </div>
+        <form id="ticket-form" method="post" action="/api/run">
+          <label class="example">Example ticket
+            <select id="example">
+              <option value="open">Open corridor</option>
+              <option value="sanctions">Sanctions screening</option>
+              <option value="zero">Zero tons</option>
+              <option value="unresolved">Unresolved corridor</option>
+              <option value="custom" hidden>Custom ticket</option>
+            </select>
+          </label>
+          <div class="form-grid">
+            <label>Commodity<input name="commodity" maxlength="160" value="Iron ore fines" required></label>
+            <label>Tons<input name="tons" type="number" step="any" value="5000" required></label>
+            <label class="wide">Counterparty<input name="counterparty" maxlength="160" value="Rio Tinto" required></label>
+            <label class="wide">Vessel <span class="optional">optional</span><input name="vessel" maxlength="160" placeholder="Public vessel name"></label>
+            <label>Load port<input name="loadPort" maxlength="160" value="Port Hedland" required></label>
+            <label>Discharge port<input name="dischargePort" maxlength="160" value="Qingdao" required></label>
+            <label class="wide">Laycan date<input name="laycanDate" type="date" value="2026-11-27" required></label>
+            <label>Buy USD / t<input name="buyPriceUsd" type="number" min="0" step="any" value="100" required></label>
+            <label>Sell USD / t<input name="sellPriceUsd" type="number" min="0" step="any" value="112" required></label>
+          </div>
+          <button type="submit">Run checks</button>
+        </form>
+      </section>
+      <section class="panel details" aria-labelledby="evidence-title">
+        <div class="section-head">
+          <h2 id="evidence-title">Check evidence</h2>
+          <p id="evidence-note">Miner answers and receipts appear here after a run.</p>
+        </div>
+        <ul class="checks" id="checks" hidden></ul>
+        <table class="evidence" id="evidence" hidden>
+          <thead><tr><th scope="col">Step / intent</th><th scope="col">Miner</th><th scope="col">Answer / status</th><th scope="col" class="number">Test USDC</th><th scope="col">Signal / receipts</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

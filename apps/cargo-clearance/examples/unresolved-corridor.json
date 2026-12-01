@@ -1,0 +1,11 @@
+{
+  "commodity": "Iron ore fines",
+  "tons": 5000,
+  "counterparty": "Rio Tinto",
+  "vessel": "",
+  "loadPort": "Port Hedland",
+  "dischargePort": "Qingdao",
+  "laycanDate": "2032-04-18",
+  "buyPriceUsd": 100,
+  "sellPriceUsd": 112
+}

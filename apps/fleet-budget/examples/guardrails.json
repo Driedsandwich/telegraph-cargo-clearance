@@ -1,0 +1,23 @@
+{
+  "budgetUsd": 0.07,
+  "scenario": "guardrails",
+  "machines": {
+    "rover": {
+      "origin": "Port of Seattle Terminal 18",
+      "destination": "Seattle Convention Center",
+      "quotaUsd": 0.02,
+      "estimatedLossUsd": 0.40
+    },
+    "station": {
+      "node_or_zone": "PJM WESTERN HUB",
+      "interval_start": "2026-07-15T17:00:00Z",
+      "quotaUsd": 0.03,
+      "estimatedLossUsd": 0.35
+    },
+    "drone": {
+      "site": "Tacoma Narrows Airport, WA",
+      "quotaUsd": 0.02,
+      "estimatedLossUsd": 0.01
+    }
+  }
+}

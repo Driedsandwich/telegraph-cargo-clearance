@@ -1,0 +1,328 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { Ledger } from '../../../packages/core/src/ledger.js';
+import { Telegraph } from '../../../packages/core/src/telegraph.js';
+import serverlessRun from '../api/run.js';
+import { createCargoServer } from '../server.js';
+import { handleRun } from '../src/http.js';
+import { readRun, runCargo } from '../src/run.js';
+
+const key = 'anj_CARGO_FIXTURE_KEY';
+const sanctions = 'SANCTIONS_SCREENING_MATCH_GENERAL';
+const corridor = 'EVENT_OUTCOME_RESOLUTION_GENERAL';
+const fixture = (name) => JSON.parse(readFileSync(new URL(`../examples/${name}.json`, import.meta.url)));
+const ticket = fixture('open-corridor');
+
+function setEnv(t, name, value) {
+  const previous = process.env[name];
+  process.env[name] = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+  });
+}
+
+function paid({ intent, id, index }, result, extra = {}) {
+  return Response.json({
+    miner_id: id,
+    intent,
+    result,
+    field_status: Object.fromEntries(Object.keys(result).map((field) => [field, 'ok'])),
+    cost_usd: 0.01,
+    signal_hash: `0xsignal-${index}`,
+    fulfillment: {
+      payments: [{ miner: id, intent, amount_uusdc: 10000, receipt_hash: `0xreceipt-${index}` }],
+    },
+    ...extra,
+  });
+}
+
+function harness(t, answer, { minerCount = 5, discovery } = {}) {
+  const ledgerDir = mkdtempSync(join(tmpdir(), 'cargo-test-'));
+  t.after(() => rmSync(ledgerDir, { recursive: true, force: true }));
+  setEnv(t, 'TELEGRAPH_API_KEY', key);
+  setEnv(t, 'BUDGET_PER_CALL_USD', '0.03');
+  setEnv(t, 'BUDGET_PER_RUN_USD', '0.30');
+  setEnv(t, 'BUDGET_PER_DAY_USD', '2.00');
+  const reads = [];
+  const asks = [];
+  const fetchImpl = async (url, request) => {
+    const path = new URL(url).pathname;
+    if (request.method === 'GET') {
+      assert.equal(request.headers.Authorization, undefined);
+      reads.push(path);
+      if (path.startsWith('/engine/v1/signal/')) return Response.json({ hash: path.split('/').at(-1) });
+      const intent = path.split('/').at(-2);
+      return discovery?.(intent) ?? Response.json({
+        miners: Array.from({ length: minerCount }, (_, i) => ({ id: `m${i + 1}` })),
+      });
+    }
+    assert.equal(request.headers.Authorization, `Bearer ${key}`);
+    const question = {
+      id: path.split('/').at(-1), index: asks.length + 1, ...JSON.parse(request.body),
+    };
+    asks.push(question);
+    return answer?.(question) ?? paid(question, question.intent === sanctions
+      ? { matched: false, matches: 'No matches found.' } : { outcome: 'no' });
+  };
+  const options = { ledgerDir, fetchImpl };
+  return {
+    options, reads, asks,
+    run: (input = ticket) => runCargo(input, options),
+    journal: (id) => readFileSync(join(ledgerDir, 'runs', `${id}.jsonl`), 'utf8'),
+  };
+}
+
+test('CLEAR buys three sanctions and two corridor answers through the core picker', async (t) => {
+  const { run, reads, asks, options, journal } = harness(t);
+  const result = await run();
+  assert.equal(result.decision, 'CLEAR');
+  assert.deepEqual(reads, [
+    `/engine/v1/intents/${sanctions}/miners`,
+    `/engine/v1/intents/${corridor}/miners`,
+  ]);
+  assert.deepEqual(asks.slice(0, 2).map(({ id }) => id), ['m1', 'm2']);
+  assert.match(asks[2].id, /^m[45]$/);
+  assert.equal(asks[3].id, 'm1');
+  assert.match(asks[4].id, /^m[345]$/);
+  for (const ask of asks) {
+    assert.equal(ask.maxSpendUsd, 0.01);
+    assert.deepEqual(ask.params, ask.intent === sanctions ? { name: ticket.counterparty } : {
+      event: 'As of 2026-11-27, is commercial shipping between Port Hedland and Qingdao suspended or closed?',
+    });
+  }
+  assert.deepEqual(result.economics, {
+    deskMarginUsdPerTon: 12,
+    totalCostTestUsdc: 0.05,
+    costPerTonTestUsdc: 0.00001,
+    marginAfterIntelligencePerTon: 11.99999,
+    usefulOutcomes: 2,
+    costPerUsefulOutcomeTestUsdc: 0.025,
+  });
+  assert.deepEqual(result.checks[0].evidence[0], {
+    step: 'counterparty', intent: sanctions, minerId: 'm1', value: false, fieldStatus: 'ok',
+    matches: 'No matches found.', purchased: true, failure: null, budgetReason: null,
+    costTestUsdc: 0.01, signalHash: '0xsignal-1', receiptHashes: ['0xreceipt-1'],
+    signalUrl: 'https://devnode.telegraphprotocol.com/engine/v1/signal/0xsignal-1',
+  });
+  assert.deepEqual(readRun(result.runId, options.ledgerDir), result);
+  const verification = await new Ledger(options.ledgerDir)
+    .verifyRun(result.runId, new Telegraph({ fetchImpl: options.fetchImpl }));
+  assert.equal(verification.length, 5);
+  assert.ok(verification.every(({ status }) => status === 'verified'));
+  const records = journal(result.runId).trim().split('\n').map(JSON.parse);
+  assert.equal(records[1].step, 'counterparty');
+  assert.deepEqual(records[1].receiptHashes, ['0xreceipt-1']);
+  assert.equal(records.at(-1).summary.decision, 'CLEAR');
+});
+
+test('REJECT names the counterparty with an agreed sanctions match and preserves match text', async (t) => {
+  const { run } = harness(t, (ask) => ask.intent === sanctions
+    ? paid(ask, { matched: true, matches: 'Fictional fixture match record' }) : undefined);
+  const result = await run(fixture('sanctions-screen'));
+  assert.equal(result.decision, 'REJECT');
+  assert.match(result.reason, /counterparty.*PDVSA.*sanctions match/);
+  assert.equal(result.checks[0].evidence[0].matches, 'Fictional fixture match record');
+});
+
+test('vessel screening is added automatically and can cause REJECT', async (t) => {
+  const vessel = 'MV Example Trader';
+  const { run, asks } = harness(t, (ask) => ask.params.name === vessel
+    ? paid(ask, { matched: true, matches: ['fixture entry'] }) : undefined);
+  const result = await run({ ...ticket, vessel });
+  assert.equal(result.decision, 'REJECT');
+  assert.match(result.reason, /vessel.*MV Example Trader/);
+  assert.equal(asks.length, 8);
+  assert.equal(asks.filter((ask) => ask.params.name === vessel).length, 3);
+  assert.equal(result.checks[1].evidence[0].matches, '["fixture entry"]');
+  assert.equal(result.economics.totalCostTestUsdc, 0.08);
+});
+
+test('REJECT names the corridor when its miners agree that shipping is suspended', async (t) => {
+  const { run } = harness(t, (ask) => ask.intent === corridor
+    ? paid(ask, { outcome: 'yes' }) : undefined);
+  const result = await run();
+  assert.equal(result.decision, 'REJECT');
+  assert.match(result.reason, /corridor.*Port Hedland.*Qingdao.*suspended/);
+});
+
+test('HOLD names the disagreement even when another check finds a sanctions match', async (t) => {
+  const { run } = harness(t, (ask) => paid(ask, ask.intent === sanctions
+    ? { matched: true, matches: 'Fixture match' }
+    : { outcome: ask.index === 4 ? 'yes' : 'no' }));
+  const result = await run();
+  assert.equal(result.decision, 'HOLD');
+  assert.match(result.reason, /corridor.*disagreed/);
+  assert.deepEqual(result.checks.map(({ verdict, disposition }) => [verdict, disposition]), [
+    ['AGREE', 'REJECT'], ['DISAGREE', 'HOLD'],
+  ]);
+  assert.equal(result.economics.usefulOutcomes, 1);
+});
+
+test('HOLD names a corridor whose miners agree the event is unresolved', async (t) => {
+  const { run } = harness(t, (ask) => ask.intent === corridor
+    ? paid(ask, { outcome: 'unresolved' }) : undefined);
+  const result = await run(fixture('unresolved-corridor'));
+  assert.equal(result.decision, 'HOLD');
+  assert.match(result.reason, /corridor.*unresolved/);
+  assert.equal(result.checks[1].verdict, 'AGREE');
+  assert.equal(result.checks[1].value, 'unresolved');
+});
+
+test('zero and negative tons are refused with zero fetch calls or ledger writes', async (t) => {
+  const { run, reads, asks, options } = harness(t);
+  const zero = fixture('zero-tons');
+  for (const input of [zero, { ...zero, tons: -1 }]) {
+    const result = await run(input);
+    assert.equal(result.decision, 'REFUSED');
+    assert.match(result.reason, /positive/);
+    assert.equal(result.runId, null);
+    assert.equal(result.economics.totalCostTestUsdc, 0);
+    assert.equal(result.economics.costPerTonTestUsdc, null);
+  }
+  assert.equal(reads.length + asks.length, 0);
+  assert.equal(existsSync(join(options.ledgerDir, 'runs')), false);
+});
+
+test('a per-run budget refusal holds the affected checks and does not place the refused buys', async (t) => {
+  const { run, asks, journal } = harness(t);
+  setEnv(t, 'BUDGET_PER_RUN_USD', '0.02');
+  const result = await run();
+  assert.equal(result.decision, 'HOLD');
+  assert.match(result.reason, /counterparty.*budget_refused \(per_run\)/);
+  assert.equal(asks.length, 2);
+  assert.equal(result.economics.totalCostTestUsdc, 0.02);
+  assert.equal(result.economics.costPerUsefulOutcomeTestUsdc, null);
+  assert.equal(result.checks[0].evidence[2].purchased, false);
+  assert.equal(result.checks[1].evidence[0].budgetReason, 'per_run');
+  assert.match(journal(result.runId), /"kind":"budget_refused","reason":"per_run"/);
+});
+
+test('a paid but unfulfilled check counts in total, per-ton and per-useful-outcome costs', async (t) => {
+  const { run, journal } = harness(t, (ask) => ask.index === 2
+    ? paid(ask, { matched: false, matches: 'Lookup incomplete' }, {
+      field_status: { matched: 'unfulfilled' }, cost_usd: 0.0075,
+    }) : undefined);
+  const result = await run({ ...ticket, tons: 1250 });
+  assert.equal(result.decision, 'HOLD');
+  assert.match(result.reason, /counterparty.*usable answers/);
+  const { verdict, evidence } = result.checks[0];
+  assert.equal(verdict, 'UNKNOWN');
+  assert.equal(evidence[1].purchased, true);
+  assert.equal(evidence[1].fieldStatus, 'unfulfilled');
+  assert.equal(evidence[1].costTestUsdc, 0.0075);
+  assert.match(journal(result.runId), /"costUsd":0.0075/);
+  assert.equal(result.economics.totalCostTestUsdc, 0.0475);
+  assert.equal(result.economics.costPerTonTestUsdc, 0.000038);
+  assert.equal(result.economics.marginAfterIntelligencePerTon, 11.999962);
+  assert.equal(result.economics.costPerUsefulOutcomeTestUsdc, 0.0475);
+});
+
+test('a 402 is a failed attempt with no purchase, charge or receipt', async (t) => {
+  const { run } = harness(t, (ask) => ask.index === 4
+    ? Response.json({ error: 'Low test balance', cost_usd: 0.01 }, { status: 402 }) : undefined);
+  const result = await run();
+  assert.equal(result.decision, 'HOLD');
+  assert.match(result.reason, /corridor.*payment_required/);
+  assert.equal(result.economics.totalCostTestUsdc, 0.04);
+  const row = result.checks[1].evidence[0];
+  assert.equal(row.purchased, false);
+  assert.equal(row.costTestUsdc, 0);
+  assert.equal(row.signalHash, null);
+  assert.deepEqual(row.receiptHashes, []);
+});
+
+test('a shortage of distinct miners or failed discovery produces a named HOLD', async (t) => {
+  const { run, asks } = harness(t, undefined, {
+    minerCount: 2,
+    discovery: (intent) => intent === corridor ? new Response(null, { status: 503 }) : undefined,
+  });
+  const result = await run();
+  assert.equal(result.decision, 'HOLD');
+  assert.match(result.reason, /counterparty.*2 of 3/);
+  assert.equal(asks.length, 0);
+  assert.match(result.checks[1].reason, /discovery failed/i);
+});
+
+async function request(listener, { url = '/api/run', method = 'POST', body, raw } = {}) {
+  const req = Readable.from(raw === undefined ? [] : [Buffer.from(raw)]);
+  Object.assign(req, { url, method, headers: { 'content-type': 'application/json' }, body });
+  const response = { headers: {} };
+  const res = {
+    setHeader(name, value) { response.headers[name] = value; },
+    writeHead(status, headers) { Object.assign(response, { status, headers: { ...response.headers, ...headers } }); },
+    end(contents) { response.text = contents?.toString(); },
+  };
+  await listener(req, res);
+  return response;
+}
+
+test('HTTP POST and GET return a matching saved run with no API key in JSON or the ledger', async (t) => {
+  const { options, journal } = harness(t, (ask) => {
+    if (ask.index === 1) return paid(ask, { matched: false, matches: `Echoed ${key}` });
+    if (ask.index === 4) return Response.json({ error: `Error ${key}` }, { status: 503 });
+  });
+  const route = createCargoServer(options).listeners('request')[0];
+  const post = await request(route, { raw: JSON.stringify(ticket) });
+  assert.equal(post.status, 200);
+  assert.equal(post.headers['Cache-Control'], 'no-store');
+  const result = JSON.parse(post.text);
+  assert.equal(result.decision, 'HOLD');
+  assert.equal(result.checks[0].evidence[0].matches, 'Echoed [REDACTED]');
+  const get = await request(route, { url: `/api/runs/${result.runId}`, method: 'GET' });
+  assert.equal(get.status, 200);
+  assert.equal(get.text, post.text);
+  for (const output of [post.text, get.text, journal(result.runId)]) {
+    assert.equal(output.includes(key), false);
+  }
+  const asset = await request(route, { url: '/', method: 'GET' });
+  assert.equal(asset.status, 200);
+  assert.match(asset.text, /Telegraph testnet/);
+  assert.equal(asset.text.includes(key), false);
+});
+
+test('shared HTTP handling accepts a parsed serverless body and safely refuses invalid input', async (t) => {
+  const { reads, asks, options } = harness(t);
+  const listener = (req, res) => handleRun(req, res, options);
+  const zero = await request(listener, { body: fixture('zero-tons') });
+  assert.equal(zero.status, 422);
+  assert.equal(JSON.parse(zero.text).decision, 'REFUSED');
+  const leaked = await request(listener, { body: { ...ticket, counterparty: key } });
+  assert.equal(leaked.status, 422);
+  assert.equal(leaked.text.includes(key), false);
+  const encodedTicket = await request(listener, { body: JSON.stringify(ticket) });
+  assert.equal(encodedTicket.status, 422);
+  const invalid = await request(listener, { raw: '{' });
+  assert.equal(invalid.status, 400);
+  assert.equal(JSON.parse(invalid.text).error, 'invalid_json');
+  const oversized = await request(listener, { raw: ' '.repeat(17000) });
+  assert.equal(oversized.status, 413);
+  assert.equal(reads.length + asks.length, 0);
+});
+
+test('the Vercel handler delegates a valid ticket and stores the same completed result', async (t) => {
+  const { options } = harness(t);
+  setEnv(t, 'CARGO_LEDGER_DIR', options.ledgerDir);
+  t.mock.method(globalThis, 'fetch', options.fetchImpl);
+  const response = await request(serverlessRun, { body: ticket });
+  assert.equal(response.status, 200);
+  const result = JSON.parse(response.text);
+  assert.equal(result.decision, 'CLEAR');
+  assert.deepEqual(readRun(result.runId, options.ledgerDir), result);
+});
+
+test('an unsupported corridor value remains a paid but unusable answer', async (t) => {
+  const { run } = harness(t, (ask) => ask.index === 4
+    ? paid(ask, { outcome: 'maybe' }, { fulfillment: { payments: { malformed: true } } }) : undefined);
+  const result = await run();
+  assert.equal(result.decision, 'HOLD');
+  assert.equal(result.checks[1].verdict, 'UNKNOWN');
+  assert.equal(result.checks[1].evidence[0].fieldStatus, 'invalid_value');
+  assert.equal(result.checks[1].evidence[0].purchased, true);
+  assert.deepEqual(result.checks[1].evidence[0].receiptHashes, []);
+  assert.equal(result.economics.totalCostTestUsdc, 0.05);
+});

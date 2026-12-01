@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fleet run input",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["budgetUsd", "scenario", "machines"],
+  "properties": {
+    "budgetUsd": { "$ref": "#/$defs/money" },
+    "scenario": { "enum": ["balanced", "tight-budget", "guardrails"], "description": "Selects the offline fixture and identifies the run." },
+    "machines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rover", "station", "drone"],
+      "properties": {
+        "rover": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["origin", "destination", "quotaUsd", "estimatedLossUsd"],
+          "properties": {
+            "origin": { "$ref": "#/$defs/site" },
+            "destination": { "$ref": "#/$defs/site" },
+            "quotaUsd": { "$ref": "#/$defs/money" },
+            "estimatedLossUsd": { "$ref": "#/$defs/money" }
+          }
+        },
+        "station": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["node_or_zone", "interval_start", "quotaUsd", "estimatedLossUsd"],
+          "properties": {
+            "node_or_zone": { "$ref": "#/$defs/site" },
+            "interval_start": { "type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
+            "quotaUsd": { "$ref": "#/$defs/money" },
+            "estimatedLossUsd": { "$ref": "#/$defs/money" }
+          }
+        },
+        "drone": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["site", "quotaUsd", "estimatedLossUsd"],
+          "properties": {
+            "site": { "$ref": "#/$defs/site" },
+            "quotaUsd": { "$ref": "#/$defs/money" },
+            "estimatedLossUsd": { "$ref": "#/$defs/money" }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "money": { "type": "number", "minimum": 0, "maximum": 1000000, "multipleOf": 0.000001 },
+    "site": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f]+$", "description": "Public text only." }
+  }
+}

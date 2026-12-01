@@ -1,0 +1,402 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Config Buyer run response",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/run"
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "error"
+      ],
+      "properties": {
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "message"
+          ],
+          "properties": {
+            "status": {
+              "type": "integer",
+              "minimum": 400,
+              "maximum": 599
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runId",
+        "network",
+        "nodeVersion",
+        "task",
+        "decision",
+        "verdict",
+        "verifiedCandidate",
+        "totalCostUsd",
+        "purchases",
+        "checks",
+        "issues",
+        "leaderboard",
+        "recentRuns"
+      ],
+      "properties": {
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "network": {
+          "const": "testnet"
+        },
+        "nodeVersion": {
+          "type": "string"
+        },
+        "task": {
+          "$ref": "input.schema.json#/$defs/task"
+        },
+        "decision": {
+          "enum": [
+            "VERIFIED",
+            "HOLD"
+          ]
+        },
+        "verdict": {
+          "enum": [
+            "AGREE",
+            "DISAGREE",
+            "UNKNOWN"
+          ]
+        },
+        "verifiedCandidate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "First local proof, including runs whose decision was HOLD."
+        },
+        "totalCostUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "purchases": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/purchase"
+          }
+        },
+        "checks": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/check"
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/issue"
+          }
+        },
+        "leaderboard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "totalCostUsd",
+            "verifiedCount",
+            "runCount",
+            "costPerVerifiedUsd",
+            "byTask"
+          ],
+          "properties": {
+            "totalCostUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "verifiedCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "runCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "costPerVerifiedUsd": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "byTask": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ranking"
+              }
+            }
+          }
+        },
+        "recentRuns": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/savedRun"
+          }
+        }
+      }
+    },
+    "purchase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "step",
+        "intent",
+        "minerId",
+        "value",
+        "candidate",
+        "fieldStatus",
+        "costUsd",
+        "signalHash",
+        "receiptHashes"
+      ],
+      "properties": {
+        "step": {
+          "const": "minerAsk"
+        },
+        "intent": {
+          "const": "RESEARCH_QUERY_GENERAL"
+        },
+        "minerId": {
+          "type": [
+            "string",
+            "integer"
+          ]
+        },
+        "value": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "answer",
+            "sources",
+            "brief"
+          ],
+          "properties": {
+            "answer": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sources": {},
+            "brief": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "candidate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fieldStatus": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "answer",
+            "sources",
+            "brief"
+          ],
+          "properties": {
+            "answer": {
+              "type": "string"
+            },
+            "sources": {
+              "type": "string"
+            },
+            "brief": {
+              "type": "string"
+            }
+          }
+        },
+        "costUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "signalHash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "receiptHashes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate",
+        "passed",
+        "exitCode",
+        "timedOut",
+        "stdout",
+        "stderr",
+        "reason"
+      ],
+      "properties": {
+        "candidate": {
+          "type": "string"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timedOut": {
+          "type": "boolean"
+        },
+        "stdout": {
+          "type": "string"
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            null,
+            "timeout",
+            "verifier_error",
+            "exit_code",
+            "output_mismatch"
+          ]
+        }
+      }
+    },
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input",
+        "code",
+        "minerId",
+        "message"
+      ],
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "minerId": {
+          "type": [
+            "string",
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "ranking": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "taskId",
+        "title",
+        "totalCostUsd",
+        "verifiedCount",
+        "runCount",
+        "costPerVerifiedUsd"
+      ],
+      "properties": {
+        "taskId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "totalCostUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "verifiedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "runCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "costPerVerifiedUsd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "savedRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runId",
+        "at",
+        "title",
+        "decision",
+        "totalCostUsd"
+      ],
+      "properties": {
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "title": {
+          "type": "string"
+        },
+        "decision": {
+          "enum": [
+            "VERIFIED",
+            "HOLD"
+          ]
+        },
+        "totalCostUsd": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

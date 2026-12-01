@@ -1,0 +1,324 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { after, before, test } from 'node:test';
+import { Ledger } from '../../../packages/core/src/ledger.js';
+import { Telegraph } from '../../../packages/core/src/telegraph.js';
+import vercel from '../api/run.js';
+import { createAppServer } from '../server.js';
+import { mapAnswer } from '../src/mapping.js';
+import { INTENT, run } from '../src/run.js';
+import { dashboard, getRun } from '../src/storage.js';
+import { InputError, listTasks, resolveTask } from '../src/tasks.js';
+import { VERIFIER_TIMEOUT_MS, verifyCandidate } from '../src/verifier.js';
+
+const key = 'anj_VERIFIER_TEST_KEY';
+const originalKey = process.env.TELEGRAPH_API_KEY;
+const caps = { perCallUsd: 0.03, perRunUsd: 0.30, perDayUsd: 2 };
+const warning = { taskId: 'warning-trace' };
+const traces = ['--trace-warnings', '--trace-deprecation', '--no-warnings'];
+
+before(() => { process.env.TELEGRAPH_API_KEY = key; });
+after(() => {
+  if (originalKey === undefined) delete process.env.TELEGRAPH_API_KEY;
+  else process.env.TELEGRAPH_API_KEY = originalKey;
+});
+
+async function workspace(t) {
+  const root = await mkdtemp(join(tmpdir(), 'config-buyer-test-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const tempRoot = join(root, 'scratch');
+  await mkdir(tempRoot);
+  return { root, budgetCaps: caps, verifierOptions: { tempRoot } };
+}
+
+function fake(answers, { costs = [0.01, 0.01], statuses = ['ok', 'ok'] } = {}) {
+  const calls = [];
+  let index = 0;
+  const fetchImpl = async (input, init) => {
+    const url = new URL(input);
+    const request = init.body ? JSON.parse(init.body) : null;
+    calls.push({ url, request, method: init.method, authorization: init.headers.Authorization });
+    if (url.pathname.endsWith('/miners')) return Response.json({ miners: [{ id: 'alpha' }, { id: 'beta' }] });
+    if (url.pathname.includes('/signal/')) return Response.json({ hash: url.pathname.split('/').at(-1) });
+    const i = index++;
+    const minerId = url.pathname.split('/').at(-1);
+    if (answers[i] === 402) return Response.json({ message: key }, { status: 402 });
+    return Response.json({
+      miner_id: minerId, intent: INTENT, cost_usd: costs[i],
+      result: { answer: answers[i], sources: ['Node.js documentation'], brief: 'Evidence summary' },
+      field_status: { answer: statuses[i], sources: 'ok', brief: 'ok' },
+      signal_hash: `signal-${minerId}`,
+      fulfillment: { payments: [{ receipt_hash: `receipt-${minerId}` }] },
+    });
+  };
+  return { fetchImpl, calls };
+}
+
+test('mapping uses exact canonical tokens, strict boundaries and a single candidate', () => {
+  assert.equal(mapAnswer(' --trace-warnings\n', traces), traces[0]);
+  assert.equal(mapAnswer('Use `--trace-warnings`. This prints a stack.', traces), traces[0]);
+  assert.equal(mapAnswer('Try --trace-warnings or --no-warnings.', traces), null);
+  assert.equal(mapAnswer('prefix--trace-warnings', traces), null);
+  assert.equal(mapAnswer('--trace-warnings.extra', traces), null);
+  assert.equal(mapAnswer('--trace-warnings=true', traces), null);
+  assert.equal(mapAnswer('--trace-warnings; touch /tmp/config-buyer-test', traces), null);
+  assert.equal(mapAnswer({ answer: traces[0] }, traces), null);
+});
+
+test('a purchased shell string is unusable or maps only to the safe flag', async (t) => {
+  const options = await workspace(t);
+  const marker = join(options.root, 'should-not-exist');
+  const raw = fake([`${traces[0]}; touch "${marker}"`, traces[0]]);
+  const held = await run(warning, { ...options, ...raw });
+  assert.equal(held.decision, 'HOLD');
+  assert.equal(held.verdict, 'UNKNOWN');
+  assert.equal(held.purchases[0].candidate, null);
+  assert.equal(held.issues[0].code, 'unusable_answer');
+  assert.equal(held.issues[0].minerId, 'alpha');
+  assert.equal(held.totalCostUsd, 0.02);
+  assert.deepEqual(held.checks, []);
+
+  const prose = fake([`Use \`${traces[0]}\`. Then touch "${marker}"`, traces[0]]);
+  const verified = await run(warning, { ...options, ...prose });
+  assert.equal(verified.decision, 'VERIFIED');
+  assert.equal(verified.purchases[0].candidate, traces[0]);
+  assert.match(verified.checks[0].stderr, /at emitFixtureWarning/);
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+});
+
+test('each catalogue verifier has one passing candidate and checks real output', async (t) => {
+  const { verifierOptions } = await workspace(t);
+  const expected = {
+    'type-strip': '--experimental-strip-types',
+    'module-mode': 'module',
+    'test-only': '--test-only',
+    'heap-limit': '--max-old-space-size=128',
+    'warning-trace': '--trace-warnings',
+  };
+  for (const task of listTasks()) {
+    const checks = [];
+    for (const candidate of task.candidates) checks.push(await verifyCandidate(task, candidate, verifierOptions));
+    assert.deepEqual(checks.filter(({ passed }) => passed).map(({ candidate }) => candidate), [expected[task.id]], task.id);
+    assert.ok(checks.every((check) => !check.timedOut));
+  }
+  assert.deepEqual(await readdir(verifierOptions.tempRoot), []);
+});
+
+test('failed file application is rolled back and the paid receipts remain in the ledger', async (t) => {
+  const options = await workspace(t);
+  const source = new URL('../fixtures/module-mode/package.json', import.meta.url);
+  const original = await readFile(source, 'utf8');
+  const response = await run({ taskId: 'module-mode' }, { ...options, ...fake(['commonjs', 'commonjs']) });
+  assert.equal(response.decision, 'HOLD');
+  assert.equal(response.verdict, 'AGREE');
+  assert.equal(response.checks.length, 1);
+  assert.equal(response.checks[0].passed, false);
+  assert.notEqual(response.checks[0].exitCode, 0);
+  assert.match(response.checks[0].stderr, /Unexpected token|Failed to load/);
+  assert.deepEqual(await readdir(options.verifierOptions.tempRoot), []);
+  assert.equal(await readFile(source, 'utf8'), original);
+  const records = await readFile(join(options.root, 'runs', `${response.runId}.jsonl`), 'utf8');
+  assert.match(records, /receipt-alpha/);
+  assert.match(records, /receipt-beta/);
+  assert.equal(response.totalCostUsd, 0.02);
+  const readback = await new Ledger(options.root).verifyRun(response.runId, new Telegraph(fake([])));
+  assert.deepEqual(readback.map(({ status }) => status), ['verified', 'verified']);
+});
+
+test('split candidates run in catalogue order and HOLD with both charges if both fail', async (t) => {
+  const options = await workspace(t);
+  const result = await run(warning, { ...options, ...fake([traces[2], traces[1]]) });
+  assert.equal(result.decision, 'HOLD');
+  assert.equal(result.verdict, 'DISAGREE');
+  assert.equal(result.totalCostUsd, 0.02);
+  assert.deepEqual(result.checks.map(({ candidate, passed }) => [candidate, passed]),
+    [[traces[1], false], [traces[2], false]]);
+  assert.ok(result.issues.some(({ code }) => code === 'miner_disagreement'));
+});
+
+test('split answers can produce a proof and stop at the first pass while the decision is HOLD', async (t) => {
+  const options = await workspace(t);
+  const result = await run(warning, { ...options, ...fake([traces[2], traces[0]]) });
+  assert.equal(result.decision, 'HOLD');
+  assert.equal(result.verifiedCandidate, traces[0]);
+  assert.deepEqual(result.checks.map(({ passed }) => passed), [true]);
+  assert.equal(result.leaderboard.verifiedCount, 1);
+});
+
+test('cost per verified includes HOLD and interrupted purchases across saved runs', async (t) => {
+  const options = await workspace(t);
+  const one = await run(warning, { ...options, ...fake([traces[0], traces[0]], { costs: [0.006, 0.008] }) });
+  const two = await run(warning, { ...options, ...fake([traces[1], traces[1]]) });
+  const third = await run({ taskId: 'heap-limit' }, {
+    ...options, ...fake(['--max-old-space-size=128', '--max-old-space-size=128'], { costs: [0.009, 0.01] }),
+  });
+  const interrupted = new Ledger(options.root);
+  interrupted.start('a0a0a0a0-a0a0-a0a0-a0a0-a0a0a0a0a0a0', { task: resolveTask(warning), intent: INTENT });
+  interrupted.add({ step: 'minerAsk', intent: INTENT, ok: true, minerId: 'alpha', costUsd: 0.007 });
+  const current = dashboard(options.root);
+  assert.equal(one.leaderboard.costPerVerifiedUsd, 0.014);
+  assert.equal(two.leaderboard.costPerVerifiedUsd, 0.034);
+  assert.equal(third.leaderboard.costPerVerifiedUsd, 0.0265);
+  assert.deepEqual(current.leaderboard, {
+    totalCostUsd: 0.06, verifiedCount: 2, runCount: 4, costPerVerifiedUsd: 0.03,
+    byTask: [
+      { taskId: 'heap-limit', title: 'Set V8 old space to 128 MiB', totalCostUsd: 0.019,
+        verifiedCount: 1, runCount: 1, costPerVerifiedUsd: 0.019 },
+      { taskId: 'warning-trace', title: 'Print a warning stack trace', totalCostUsd: 0.041,
+        verifiedCount: 1, runCount: 3, costPerVerifiedUsd: 0.041 },
+    ],
+  });
+  assert.equal(getRun(options.root, one.runId).leaderboard.costPerVerifiedUsd, 0.03);
+});
+
+test('budget refusals and HTTP 402 are attempts, leave no purchase row, and skip execution', async (t) => {
+  const options = await workspace(t);
+  const rejected = fake([traces[0], 402]);
+  const first = await run(warning, { ...options, ...rejected });
+  assert.equal(first.totalCostUsd, 0.01);
+  assert.equal(first.purchases.length, 1);
+  assert.equal(first.verdict, 'UNKNOWN');
+  assert.equal(first.issues[0].code, 'payment_required');
+  assert.equal(first.issues[0].minerId, 'beta');
+  assert.deepEqual(first.checks, []);
+  assert.doesNotMatch(JSON.stringify(first), new RegExp(key));
+  const refused = fake([traces[0], traces[0]]);
+  const second = await run(warning, { ...options, ...refused, budgetCaps: { ...caps, perDayUsd: 0.01 } });
+  assert.equal(second.totalCostUsd, 0);
+  assert.equal(second.purchases.length, 0);
+  assert.equal(second.issues[0].code, 'budget_refused');
+  assert.match(second.issues[0].message, /per_day/);
+  assert.equal(refused.calls.filter(({ method }) => method === 'POST').length, 0);
+});
+
+test('only the public question is sent, with two distinct paid miners and receipts', async (t) => {
+  const options = await workspace(t);
+  const telegraph = fake([traces[0], traces[0]]);
+  const response = await run(warning, { ...options, ...telegraph });
+  assert.equal(response.decision, 'VERIFIED');
+  assert.deepEqual(telegraph.calls.map(({ url }) => url.origin), [
+    'https://devnode.telegraphprotocol.com',
+    'https://backend.telegraphprotocol.com',
+    'https://backend.telegraphprotocol.com',
+  ]);
+  assert.equal(telegraph.calls[0].authorization, undefined);
+  for (const { request, authorization } of telegraph.calls.slice(1)) {
+    assert.deepEqual(request, { intent: INTENT, params: { question: response.task.question }, maxSpendUsd: 0.01 });
+    assert.equal(authorization, `Bearer ${key}`);
+  }
+  assert.deepEqual(response.purchases.map(({ minerId, signalHash, receiptHashes }) => [minerId, signalHash, receiptHashes]), [
+    ['alpha', 'signal-alpha', ['receipt-alpha']],
+    ['beta', 'signal-beta', ['receipt-beta']],
+  ]);
+});
+
+test('custom task requests cannot add a flag, path, command or credential', async (t) => {
+  const options = await workspace(t);
+  const task = resolveTask(warning);
+  const telegraph = fake([]);
+  for (const input of [
+    { ...task, candidates: ['--eval=1'] },
+    { ...task, fixture: '../private' },
+    { ...task, verify: { ...task.verify, command: ['sh', '-c', 'exit 0'] } },
+    { ...task, question: `Use ${key}?` },
+  ]) {
+    await assert.rejects(run({ task: input }, { ...options, ...telegraph }), InputError);
+  }
+  assert.equal(telegraph.calls.length, 0);
+  await assert.rejects(readdir(join(options.root, 'runs')), { code: 'ENOENT' });
+});
+
+async function customFixture(options, source) {
+  const fixtureRoot = join(options.root, 'fixtures');
+  const fixture = join(fixtureRoot, 'warning-trace');
+  await mkdir(fixture, { recursive: true });
+  await writeFile(join(fixture, 'sample.cjs'), source);
+  return { ...options.verifierOptions, fixtureRoot };
+}
+
+test('verifier environment has no API key and echoes are scrubbed from output and ledger', async (t) => {
+  const options = await workspace(t);
+  const verifierOptions = await customFixture(options, `
+    if ('TELEGRAPH_API_KEY' in process.env) process.exit(9);
+    console.log('API key absent');
+    function emitFixtureWarning() { process.emitWarning('fixture warning'); }
+    emitFixtureWarning();
+  `);
+  const result = await run(warning, { ...options, verifierOptions, ...fake([`Use \`${traces[0]}\`. ${key}`, traces[0]]) });
+  assert.equal(result.decision, 'VERIFIED');
+  assert.equal(result.checks[0].stdout.trim(), 'API key absent');
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(key));
+  const ledger = await readFile(join(options.root, 'runs', `${result.runId}.jsonl`), 'utf8');
+  assert.doesNotMatch(ledger, new RegExp(key));
+});
+
+test('the 15-second deadline kills a stuck verifier, retains output and removes its copy', { timeout: 22_000 }, async (t) => {
+  const options = await workspace(t);
+  const verifierOptions = await customFixture(options, "console.log('started'); setInterval(() => {}, 1000);");
+  assert.equal(VERIFIER_TIMEOUT_MS, 15_000);
+  const started = performance.now();
+  const result = await run(warning, { ...options, verifierOptions, ...fake([traces[0], traces[0]]) });
+  assert.ok(performance.now() - started >= 14_900);
+  assert.equal(result.decision, 'HOLD');
+  assert.equal(result.totalCostUsd, 0.02);
+  assert.deepEqual(result.checks[0], { candidate: traces[0], passed: false, timedOut: true, exitCode: null,
+    stdout: 'started\n', stderr: '', reason: 'timeout' });
+  assert.deepEqual(await readdir(verifierOptions.tempRoot), []);
+});
+
+function callEndpoint(listener, method, url, input, serverless = false) {
+  const req = Object.assign(Readable.from(input === undefined ? [] : [JSON.stringify(input)]), {
+    method, url, headers: { 'content-type': 'application/json' },
+  });
+  if (serverless) req.body = input;
+  return new Promise((resolve) => {
+    const res = {
+      setHeader() {},
+      writeHead(status, headers) { this.status = status; this.headers = headers; },
+      end(body) {
+        const text = String(body);
+        const json = this.headers['Content-Type'].startsWith('application/json');
+        resolve({ status: this.status, body: json ? JSON.parse(text) : text });
+      },
+    };
+    listener(req, res);
+  });
+}
+
+test('local HTTP routes serve the app, catalogue and persisted runs', async (t) => {
+  const options = await workspace(t);
+  const server = createAppServer({ ...options, ...fake([traces[0], traces[0]]) });
+  const listener = server.listeners('request')[0];
+  const page = await callEndpoint(listener, 'GET', '/');
+  assert.equal(page.status, 200);
+  assert.match(page.body, /Telegraph testnet/);
+  const catalogue = await callEndpoint(listener, 'GET', '/api/tasks');
+  assert.equal(catalogue.body.tasks.length, 5);
+  const post = await callEndpoint(listener, 'POST', '/api/run', warning);
+  assert.equal(post.status, 200);
+  assert.equal(post.body.decision, 'VERIFIED');
+  const lookup = await callEndpoint(listener, 'GET', `/api/runs/${post.body.runId}`);
+  assert.deepEqual(lookup, post);
+  const history = await callEndpoint(listener, 'GET', '/api/runs');
+  assert.equal(history.body.leaderboard.verifiedCount, 1);
+  assert.equal((await callEndpoint(listener, 'GET', '/api/runs/bad')).status, 404);
+  assert.equal((await callEndpoint(listener, 'POST', '/api/run', { taskId: 'bad' })).status, 400);
+});
+
+test('Vercel uses the same POST JSON contract with a parsed request body', async (t) => {
+  const { root } = await workspace(t);
+  const previous = process.env.CONFIG_BUYER_DATA_DIR;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CONFIG_BUYER_DATA_DIR;
+    else process.env.CONFIG_BUYER_DATA_DIR = previous;
+  });
+  process.env.CONFIG_BUYER_DATA_DIR = root;
+  t.mock.method(globalThis, 'fetch', fake([traces[0], traces[0]]).fetchImpl);
+  const response = await callEndpoint(vercel, 'POST', '/api/run', warning, true);
+  assert.equal(response.status, 200);
+  assert.equal(response.body.verifiedCandidate, traces[0]);
+  assert.equal((await callEndpoint(vercel, 'GET', '/api/run', undefined, true)).status, 405);
+});

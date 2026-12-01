@@ -1,0 +1,15 @@
+{
+  "task": {
+    "id": "obsolete-type",
+    "title": "Check legacy TypeScript flag claims",
+    "question": "For a public Node.js 22 migration audit, which old playbook spelling claims to enable built-in TypeScript type stripping, --type-strip or --experimental-transform-type? Reply with one exact spelling if the playbook choice can be inferred.",
+    "fixture": "type-strip",
+    "candidates": ["--type-strip", "--experimental-transform-type"],
+    "apply": { "kind": "flag" },
+    "verify": {
+      "command": ["node", "--no-experimental-strip-types", "$candidate", "sample.ts"],
+      "exitCode": 0,
+      "stdoutIncludes": ["type stripping ran: 42"]
+    }
+  }
+}

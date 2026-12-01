@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cargo clearance API response",
+  "oneOf": [{ "$ref": "#/$defs/result" }, { "$ref": "#/$defs/error" }],
+  "$defs": {
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["network", "decision", "runId", "ticket", "reason", "checks", "economics"],
+      "properties": {
+        "network": { "const": "testnet" },
+        "decision": { "enum": ["CLEAR", "HOLD", "REJECT", "REFUSED"] },
+        "runId": { "type": ["string", "null"], "format": "uuid" },
+        "ticket": { "anyOf": [{ "$ref": "input.schema.json" }, { "type": "null" }] },
+        "reason": { "type": "string" },
+        "checks": { "type": "array", "maxItems": 3, "items": { "$ref": "#/$defs/check" } },
+        "economics": { "$ref": "#/$defs/economics" }
+      },
+      "if": { "properties": { "decision": { "const": "REFUSED" } } },
+      "then": {
+        "properties": {
+          "runId": { "type": "null" },
+          "ticket": { "type": "null" },
+          "checks": { "maxItems": 0 }
+        }
+      },
+      "else": {
+        "properties": {
+          "runId": { "type": "string" },
+          "ticket": { "type": "object" },
+          "checks": { "minItems": 2 }
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "intent", "target", "params", "verdict", "value", "disposition", "reason", "evidence"],
+      "properties": {
+        "step": { "$ref": "#/$defs/step" },
+        "intent": { "$ref": "#/$defs/intent" },
+        "target": { "type": "string" },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "maxProperties": 1,
+          "minProperties": 1,
+          "properties": { "name": { "type": "string" }, "event": { "type": "string" } }
+        },
+        "verdict": { "enum": ["AGREE", "DISAGREE", "UNKNOWN"] },
+        "value": { "$ref": "#/$defs/value" },
+        "disposition": { "enum": ["CLEAR", "HOLD", "REJECT"] },
+        "reason": { "type": "string" },
+        "evidence": { "type": "array", "maxItems": 3, "items": { "$ref": "#/$defs/evidenceRow" } }
+      }
+    },
+    "evidenceRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "intent", "minerId", "value", "fieldStatus", "matches", "purchased", "failure", "budgetReason", "costTestUsdc", "signalHash", "signalUrl", "receiptHashes"],
+      "properties": {
+        "step": { "$ref": "#/$defs/step" },
+        "intent": { "$ref": "#/$defs/intent" },
+        "minerId": { "type": ["string", "number"] },
+        "value": { "$ref": "#/$defs/value" },
+        "fieldStatus": { "type": "string" },
+        "matches": { "type": ["string", "null"] },
+        "purchased": { "type": "boolean" },
+        "failure": { "type": ["string", "null"] },
+        "budgetReason": { "enum": [null, "invalid_estimate", "per_call", "per_run", "per_day"] },
+        "costTestUsdc": { "type": "number", "minimum": 0 },
+        "signalHash": { "type": ["string", "null"] },
+        "signalUrl": { "type": ["string", "null"], "format": "uri" },
+        "receiptHashes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "economics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deskMarginUsdPerTon", "totalCostTestUsdc", "costPerTonTestUsdc", "marginAfterIntelligencePerTon", "usefulOutcomes", "costPerUsefulOutcomeTestUsdc"],
+      "properties": {
+        "deskMarginUsdPerTon": { "type": ["number", "null"] },
+        "totalCostTestUsdc": { "type": "number", "minimum": 0 },
+        "costPerTonTestUsdc": { "type": ["number", "null"], "minimum": 0 },
+        "marginAfterIntelligencePerTon": { "type": ["number", "null"] },
+        "usefulOutcomes": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "costPerUsefulOutcomeTestUsdc": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "step": { "enum": ["counterparty", "vessel", "corridor"] },
+    "intent": { "enum": ["SANCTIONS_SCREENING_MATCH_GENERAL", "EVENT_OUTCOME_RESOLUTION_GENERAL"] },
+    "value": { "enum": [true, false, "yes", "no", "unresolved", null] },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error", "message"],
+      "properties": {
+        "error": { "type": "string" },
+        "message": { "type": "string" }
+      }
+    }
+  }
+}

@@ -1,0 +1,306 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Config Buyer run input",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "taskId"
+      ],
+      "properties": {
+        "taskId": {
+          "enum": [
+            "heap-limit",
+            "module-mode",
+            "test-only",
+            "type-strip",
+            "warning-trace"
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task"
+      ],
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/task"
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "question",
+        "fixture",
+        "candidates",
+        "apply",
+        "verify"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+          "description": "Public technical question sent to both miners."
+        },
+        "fixture": {
+          "enum": [
+            "heap-limit",
+            "module-mode",
+            "test-only",
+            "type-strip",
+            "warning-trace"
+          ]
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "apply": {
+          "type": "object"
+        },
+        "verify": {
+          "type": "object"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "fixture": {
+                "const": "heap-limit"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "apply": {
+                "const": {
+                  "kind": "flag"
+                }
+              },
+              "verify": {
+                "const": {
+                  "command": [
+                    "node",
+                    "--max-old-space-size=256",
+                    "--max-semi-space-size=4",
+                    "$candidate",
+                    "sample.cjs"
+                  ],
+                  "exitCode": 0,
+                  "stdoutIncludes": [
+                    "heap limit matches 128 MiB old space"
+                  ]
+                }
+              },
+              "candidates": {
+                "items": {
+                  "enum": [
+                    "--max-old-space-size=128",
+                    "--max-semi-space-size=16",
+                    "--max-old-space=128"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fixture": {
+                "const": "module-mode"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "apply": {
+                "const": {
+                  "kind": "json-field",
+                  "file": "package.json",
+                  "field": "type"
+                }
+              },
+              "verify": {
+                "const": {
+                  "command": [
+                    "node",
+                    "--no-experimental-detect-module",
+                    "check.cjs"
+                  ],
+                  "exitCode": 0,
+                  "stdoutIncludes": [
+                    "ES module export: 42"
+                  ]
+                }
+              },
+              "candidates": {
+                "items": {
+                  "enum": [
+                    "module",
+                    "commonjs",
+                    "esm"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fixture": {
+                "const": "test-only"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "apply": {
+                "const": {
+                  "kind": "flag"
+                }
+              },
+              "verify": {
+                "const": {
+                  "command": [
+                    "node",
+                    "--experimental-test-isolation=none",
+                    "$candidate",
+                    "--test",
+                    "sample.test.cjs"
+                  ],
+                  "exitCode": 0,
+                  "stdoutIncludes": [
+                    "body: focused"
+                  ],
+                  "stdoutExcludes": [
+                    "body: ordinary"
+                  ]
+                }
+              },
+              "candidates": {
+                "items": {
+                  "enum": [
+                    "--test-only",
+                    "--only",
+                    "--test-name-pattern=ordinary"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fixture": {
+                "const": "type-strip"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "apply": {
+                "const": {
+                  "kind": "flag"
+                }
+              },
+              "verify": {
+                "const": {
+                  "command": [
+                    "node",
+                    "--no-experimental-strip-types",
+                    "$candidate",
+                    "sample.ts"
+                  ],
+                  "exitCode": 0,
+                  "stdoutIncludes": [
+                    "type stripping ran: 42"
+                  ]
+                }
+              },
+              "candidates": {
+                "items": {
+                  "enum": [
+                    "--experimental-strip-types",
+                    "--experimental-transform-type",
+                    "--type-strip"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fixture": {
+                "const": "warning-trace"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "apply": {
+                "const": {
+                  "kind": "flag"
+                }
+              },
+              "verify": {
+                "const": {
+                  "command": [
+                    "node",
+                    "$candidate",
+                    "sample.cjs"
+                  ],
+                  "exitCode": 0,
+                  "stderrIncludes": [
+                    "Warning: fixture warning",
+                    "at emitFixtureWarning"
+                  ]
+                }
+              },
+              "candidates": {
+                "items": {
+                  "enum": [
+                    "--trace-warnings",
+                    "--trace-deprecation",
+                    "--no-warnings"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

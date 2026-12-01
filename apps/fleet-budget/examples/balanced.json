@@ -1,0 +1,23 @@
+{
+  "budgetUsd": 0.10,
+  "scenario": "balanced",
+  "machines": {
+    "rover": {
+      "origin": "Port of Oakland",
+      "destination": "Oakland Convention Center",
+      "quotaUsd": 0.04,
+      "estimatedLossUsd": 0.60
+    },
+    "station": {
+      "node_or_zone": "CAISO NP15",
+      "interval_start": "2026-07-15T17:00:00Z",
+      "quotaUsd": 0.03,
+      "estimatedLossUsd": 0.45
+    },
+    "drone": {
+      "site": "Oakland International Airport, CA",
+      "quotaUsd": 0.03,
+      "estimatedLossUsd": 0.50
+    }
+  }
+}

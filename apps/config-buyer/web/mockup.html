@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Config Buyer · Static mockup</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="top"><div class="wrap masthead">
+    <strong>Config Buyer</strong><span class="network">Telegraph testnet</span>
+  </div></header>
+  <main class="wrap">
+    <h1>Buy and verify a Node 22 setting</h1>
+    <section class="metrics" aria-label="Run summary">
+      <div class="metric"><span>Decision</span><strong class="positive">VERIFIED</strong><small>--trace-warnings</small></div>
+      <div class="metric"><span>Run spend</span><strong>0.018</strong><small>test USDC</small></div>
+      <div class="metric"><span>Cost per verified configuration</span><strong>0.029</strong><small>test USDC · 2 verified / 3 runs</small></div>
+    </section>
+    <section class="panel">
+      <h2>Task</h2>
+      <div class="controls">
+        <label>Catalogue task<select><option>Print a warning stack trace</option></select></label>
+        <button type="button">Buy and verify</button>
+      </div>
+      <p class="question">In Node.js 22, which exact CLI flag prints a stack trace for an ordinary process.emitWarning warning?</p>
+      <details><summary>Paste task JSON</summary><label>Custom task<textarea rows="5"></textarea></label></details>
+      <p class="feedback">Run complete. Miners agreed and the local check passed.</p>
+    </section>
+    <section class="panel">
+      <div class="section-head"><h2>Purchases</h2><span>2 receipts · AGREE</span></div>
+      <div class="table-scroll"><table>
+        <thead><tr><th scope="col">Step and intent</th><th scope="col">Miner</th><th scope="col">Value and candidate</th><th scope="col">Field status</th><th scope="col">Test USDC</th><th scope="col">Signal and receipts</th></tr></thead>
+        <tbody>
+          <tr><td data-label="Step and intent">minerAsk<small>RESEARCH_QUERY_GENERAL</small></td><td data-label="Miner">104</td><td data-label="Value and candidate"><strong>--trace-warnings</strong><small>Use --trace-warnings for a stack trace.</small></td><td data-label="Field status">answer · ok<small>sources · ok<br>brief · ok</small></td><td data-label="Test USDC">0.009</td><td data-label="Signal and receipts"><span class="hash">0x9ac104</span><small class="hash">0xac0174</small></td></tr>
+          <tr><td data-label="Step and intent">minerAsk<small>RESEARCH_QUERY_GENERAL</small></td><td data-label="Miner">281</td><td data-label="Value and candidate"><strong>--trace-warnings</strong><small>Enable Node warning traces with --trace-warnings.</small></td><td data-label="Field status">answer · ok<small>sources · ok<br>brief · ok</small></td><td data-label="Test USDC">0.009</td><td data-label="Signal and receipts"><span class="hash">0x39a281</span><small class="hash">0xcb221b</small></td></tr>
+        </tbody>
+      </table></div>
+    </section>
+    <section class="panel">
+      <h2>Local verification</h2>
+      <article class="check"><div class="section-head"><strong>--trace-warnings</strong><span class="positive">PASS · exit 0</span></div>
+        <p class="stream-label">stderr</p><pre>(node:71) Warning: fixture warning
+    at emitFixtureWarning (sample.cjs:2:11)</pre>
+      </article>
+    </section>
+    <section class="panel">
+      <h2>Cost leaderboard</h2>
+      <ul class="rows"><li><span>Load .js as an ES module<small>1 verified / 1 run</small></span><strong>0.020 test USDC</strong></li>
+        <li><span>Print a warning stack trace<small>1 verified / 2 runs</small></span><strong>0.038 test USDC</strong></li></ul>
+    </section>
+    <section class="panel">
+      <h2>Recent runs</h2>
+      <ul class="rows"><li><span>Print a warning stack trace<small>Sample run</small></span><strong>VERIFIED · 0.018 test USDC</strong></li></ul>
+    </section>
+  </main>
+</body>
+</html>

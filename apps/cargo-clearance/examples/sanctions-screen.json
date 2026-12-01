@@ -1,0 +1,11 @@
+{
+  "commodity": "Crude oil",
+  "tons": 30000,
+  "counterparty": "Petróleos de Venezuela, S.A. (PDVSA)",
+  "vessel": "",
+  "loadPort": "José Terminal",
+  "dischargePort": "Rotterdam",
+  "laycanDate": "2026-11-27",
+  "buyPriceUsd": 435,
+  "sellPriceUsd": 462
+}
