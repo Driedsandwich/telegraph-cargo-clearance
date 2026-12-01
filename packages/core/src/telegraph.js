@@ -255,11 +255,18 @@ export class Telegraph {
           url = next;
         }
         if (!response.ok) {
-          const message = await responseMessage(response);
-          // Measured on the testnet (2026-12-01): a miner-side "upstream call failed" or "upstream error" 5xx carries no receipt
-          // and the escrow's unbilled total did not move, so it is treated as unpaid rather than unknown.
-          const minerFailed = response.status >= 500 && typeof message === 'string'
-            && /^upstream (call failed|error)\b/i.test(message);
+          const text = typeof response.text === 'function' ? await response.text() : JSON.stringify(await response.json());
+          let errorBody = null;
+          try { errorBody = JSON.parse(text); } catch { errorBody = null; }
+          const message = !text.trim() ? null
+            : [errorBody?.message, errorBody?.error?.message, errorBody?.error, errorBody?.detail]
+              .find((candidate) => typeof candidate === 'string' && candidate.trim()) ?? (errorBody ? null : text);
+          // Measured on the testnet (2026-12-01): every 5xx that came back as a JSON error without a receipt or cost
+          // ("upstream call failed", "upstream error 400", "no_compatible_miner") left the escrow's unbilled total
+          // unchanged, while each receipt added exactly its 0.01 charge. Such a reply is treated as unpaid.
+          const minerFailed = response.status >= 500 && errorBody !== null && typeof errorBody === 'object'
+            && typeof errorBody.error === 'string' && !Object.hasOwn(errorBody, 'receipt')
+            && !Object.hasOwn(errorBody, 'cost_usd');
           return fail(httpKind(response.status), response.status, message ?? `HTTP ${response.status}`,
             minerFailed ? true : undefined);
         }
