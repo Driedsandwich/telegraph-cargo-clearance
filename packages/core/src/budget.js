@@ -3,6 +3,7 @@ import { decimalUsdToUnits, unitsToUsd, usdToUnits } from './money.js';
 /** @typedef {{ perRunUsd?: number, perCallUsd?: number, perDayUsd?: number }} Caps */
 /** @typedef {Pick<Map<string, number | bigint>, 'get' | 'set'>} DaySpendStore */
 /** @typedef {{ allowed: boolean, reason: 'invalid_estimate' | 'per_call' | 'per_run' | 'per_day' | 'charge_unknown' | 'provider_limit' | null }} Decision */
+/** @typedef {{ day: string, bidUsd: number }} Reservation */
 
 const defaultDaySpend = new Map();
 const stores = new WeakMap();
@@ -11,7 +12,7 @@ const queues = new WeakMap();
 /**
  * Serialize the spending decision and charge across cross-checks sharing a store.
  * @template T
- * @param {Pick<Budget, 'canSpend' | 'record'>} budget
+ * @param {Budget} budget
  * @param {() => Promise<T>} operation
  * @returns {Promise<T>}
  */
@@ -83,13 +84,12 @@ export class Budget {
     this.#stopReason = reason;
   }
 
-  reserveUnknownCharge(bidUsd) {
-    this.record(bidUsd);
-    this.stopPurchases('charge_unknown');
-  }
-
   /** @param {number} estimateUsd @returns {Decision} */
   canSpend(estimateUsd) {
+    return this.#check(estimateUsd, utcDay());
+  }
+
+  #check(estimateUsd, day) {
     if (this.#stopReason) return { allowed: false, reason: this.#stopReason };
     const estimate = usdToUnits(estimateUsd);
     if (estimate === null) {
@@ -99,24 +99,43 @@ export class Budget {
     if (this.#runSpend + estimate > this.#perRunUnits) {
       return { allowed: false, reason: 'per_run' };
     }
-    if (this.#dayUnits(utcDay()) + estimate > this.#perDayUnits) {
+    if (this.#dayUnits(day) + estimate > this.#perDayUnits) {
       return { allowed: false, reason: 'per_day' };
     }
     return { allowed: true, reason: null };
   }
 
-  /** Check the reported cost against the same limits before accounting for it. */
-  chargeViolation(costUsd, bidUsd) {
-    return this.canSpend(costUsd).reason ?? (usdToUnits(costUsd) > usdToUnits(bidUsd) ? 'provider_limit' : null);
+  /** Reserve a bid for the duration of the shared budget lock. @param {number} bidUsd */
+  reserve(bidUsd) {
+    const day = utcDay();
+    const decision = this.#check(bidUsd, day);
+    return decision.allowed ? { ...decision, reservation: { day, bidUsd } } : decision;
+  }
+
+  /** @param {Reservation} reservation @param {number} [costUsd] */
+  settle({ day, bidUsd }, costUsd) {
+    if (costUsd === undefined) {
+      this.#record(bidUsd, day);
+      this.stopPurchases('charge_unknown');
+      return 'charge_unknown';
+    }
+    const reason = this.#check(costUsd, day).reason
+      ?? (usdToUnits(costUsd) > usdToUnits(bidUsd) ? 'provider_limit' : null);
+    this.#record(costUsd, day);
+    if (reason) this.stopPurchases('provider_limit');
+    return reason;
   }
 
   /** @param {number} costUsd */
   record(costUsd) {
+    this.#record(costUsd, utcDay());
+  }
+
+  #record(costUsd, day) {
     const cost = usdToUnits(costUsd);
     if (cost === null) {
       throw new RangeError('costUsd must be a nonnegative USD amount in whole millionths');
     }
-    const day = utcDay();
     const total = this.#dayUnits(day) + cost;
     const totalUsd = unitsToUsd(total);
     this.#store.set(day, usdToUnits(totalUsd) === total ? totalUsd : total);

@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
+import { containsPrivateText } from '../../../packages/core/src/private_text.js';
 
 const directory = new URL('../tasks/', import.meta.url);
 
@@ -53,6 +54,9 @@ export function resolveTask(input) {
     if (typeof value !== 'string' || !value.trim() || value.length > limit || /[\u0000-\u001F\u007F]/.test(value)) {
       throw new InputError(`Enter a single-line ${label} of at most ${limit} characters.`);
     }
+  }
+  if ([id, title, question].some(containsPrivateText)) {
+    throw new InputError('The task ID, title, and question must omit email addresses, phone numbers, and credentials.');
   }
   const profile = catalogue.get(fixture);
   if (!profile) throw new InputError('Choose a bundled fixture from /api/tasks.');

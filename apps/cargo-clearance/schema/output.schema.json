@@ -28,7 +28,6 @@
       "else": {
         "properties": {
           "runId": { "type": "string" },
-          "ticket": { "type": "object" },
           "checks": { "minItems": 2 }
         }
       }
@@ -40,12 +39,11 @@
       "properties": {
         "step": { "$ref": "#/$defs/step" },
         "intent": { "$ref": "#/$defs/intent" },
-        "target": { "type": "string" },
+        "target": { "type": ["string", "null"] },
         "params": {
           "type": "object",
           "additionalProperties": false,
           "maxProperties": 1,
-          "minProperties": 1,
           "properties": { "name": { "type": "string" }, "event": { "type": "string" } }
         },
         "verdict": { "enum": ["AGREE", "DISAGREE", "UNKNOWN"] },

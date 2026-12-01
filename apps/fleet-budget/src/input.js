@@ -1,4 +1,5 @@
 import { usdToUnits } from '../../../packages/core/src/money.js';
+import { containsPrivateText } from '../../../packages/core/src/private_text.js';
 import { MACHINES } from './machines.js';
 
 export class InputError extends Error {}
@@ -31,6 +32,9 @@ function site(value, path) {
   }
   if (process.env.TELEGRAPH_API_KEY && value.includes(process.env.TELEGRAPH_API_KEY)) {
     throw new InputError('Run input must contain public site data only.');
+  }
+  if (path !== 'station.interval_start' && containsPrivateText(value)) {
+    throw new InputError(path + ' must omit email addresses, phone numbers, and credentials.');
   }
   if (path.endsWith('.interval_start')
       && (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value)

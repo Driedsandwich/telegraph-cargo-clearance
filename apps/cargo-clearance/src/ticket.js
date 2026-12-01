@@ -1,3 +1,5 @@
+import { containsPrivateText } from '../../../packages/core/src/private_text.js';
+
 /**
  * @typedef {{
  *   commodity: string, tons: number, counterparty: string, vessel?: string,
@@ -47,6 +49,9 @@ export function parseTicket(input) {
     }
     if (key && value.includes(key)) {
       return { error: 'The ticket contains a credential. Enter public cargo details only.' };
+    }
+    if (field !== 'laycanDate' && containsPrivateText(value)) {
+      return { error: label + ' must omit email addresses, phone numbers, and credentials.' };
     }
     const text = field === 'laycanDate' ? value : value.trim();
     if (!text && field === 'vessel') continue;

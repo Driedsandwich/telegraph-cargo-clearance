@@ -75,7 +75,11 @@ test('HTTP server serves the console and round-trips a completed run, and Vercel
   assert.equal(new Date(run.completedAt).toISOString(), run.completedAt);
   const fetched = await request(handleRequest, 'GET', `/api/runs/${run.runId}`);
   assert.equal(fetched.code, 200);
-  assert.deepEqual(JSON.parse(fetched.body), run);
+  const saved = JSON.parse(fetched.body);
+  assert.equal(saved.runId, run.runId);
+  assert.deepEqual(saved.budget, run.budget);
+  assert.deepEqual(saved.receipts, run.receipts);
+  assert.deepEqual(saved.machines.map(({ request }) => request.params), [{}, {}, {}]);
   assert.equal((await request(handleRequest, 'GET', '/api/runs/not-a-run')).code, 404);
 
   const deployed = await request(vercel, 'POST', '/api/run', { parsed: example });

@@ -1,75 +1,84 @@
-# Paying for answers you can check: receipts, cross-checks and budgets on Telegraph testnet
+# Reproduce and audit a Telegraph run
 
-Telegraph is a network for buying answers from providers called miners, ranked for the kinds of questions they answer. These apps check bids before buying, record reported charges and available evidence, and compare eligible answers to return AGREE, DISAGREE or UNKNOWN. [Telegraph introduction](https://anjoman.ai/docs/introduction?utm_source=chatgpt.com)
+Use Node.js 22 or later and npm. Run the commands from the repository root at [FILL: submitted revision]. The apps use built-in Node.js modules and bundled code. The offline examples need no account or package installs.
 
-This walkthrough uses Cargo Clearance. Its setup assumes the documented Anjoman API-key route with Ethereum Sepolia escrow; confirm [FILL: actual app network, chain identifier and payment route] before publishing or running it.  ([anjoman.ai](https://anjoman.ai/docs/using/api-keys?utm_source=chatgpt.com))
+## Reproduce a failure offline
 
-## 1. Prepare the example
+Run `npm test` for the full suite. Run any of these shorter demonstrations on its own. The Fleet result below assumes the default budget caps.
 
-Open the repository at [FILL: submitted revision]. Use Node.js `>=22` and npm from the repository root. The apps use built-in modules and bundled code, so you can run `npm test` directly. Use public or synthetic cargo data because Telegraph requests can appear in its public feed. [Repository](https://github.com/Driedsandwich/telegraph-receipts) · [Telegraph request documentation](https://anjoman.ai/docs/using/consume-intelligence?utm_source=chatgpt.com)
+### Cargo Clearance
 
-## 2. Create an account and get test USDC
+```bash
+env -u TELEGRAPH_API_KEY node apps/cargo-clearance/cli.js apps/cargo-clearance/examples/zero-tons.json
+node --test --test-name-pattern='HOLD names the disagreement|Cargo holds answers' apps/cargo-clearance/test/cargo.test.js
+```
 
-Open [FILL: Anjoman account link] and sign in using email, Google or a wallet. Claim test USDC through [FILL: official faucet link], follow the wallet menu’s Deposit instructions for your account type, and confirm an Available balance under Account & Billing. Do not assume receiving faucet tokens automatically funds escrow.  ([anjoman.ai](https://anjoman.ai/docs/using/api-keys?utm_source=chatgpt.com), [anjoman.ai](https://anjoman.ai/dashboard/faucet?utm_source=chatgpt.com))
+The first command returns `REFUSED`, exits 2 and creates no ledger. Validation stops before miner discovery. The tests inject replies to show HOLD for conflicting corridor answers and for missing purchase hashes. [Cargo guide](../apps/cargo-clearance/README.md)
 
-[SCREENSHOT: testnet funding and Available balance, with personal details hidden.]
+### Fleet Budget
 
-## 3. Create and configure a key
+```bash
+fleet_demo_dir=$(mktemp -d)
+env -u TELEGRAPH_API_KEY FLEET_MODE=fixture FLEET_LEDGER_DIR="$fleet_demo_dir" \
+  node apps/fleet-budget/src/cli.js apps/fleet-budget/examples/guardrails.json
+```
 
-Name a testnet key, optionally set its expiry, choose Create key and copy it immediately. Store it in the server-side environment as `TELEGRAPH_API_KEY`. The client sends it as an `Authorization: Bearer` credential. [API keys](https://anjoman.ai/dashboard/api-keys)
+Expect `mode: fixture`. The rover takes the route, the station shows `DISAGREE` and waits to charge, and the router refuses the drone's request on value. The drone shows `UNKNOWN` and stays grounded. Inspect the simulated attempts and refusal in `$fleet_demo_dir/runs/`. The charges and hashes in this mode are synthetic. [Fleet guide](../apps/fleet-budget/README.md)
+
+### Config Buyer
+
+```bash
+node --test --test-name-pattern='split answers can produce a proof|Config does not run a candidate' apps/config-buyer/test/config-buyer.test.js
+```
+
+The split-vote test runs a real local check with fake Telegraph replies. One candidate passes while the overall decision is HOLD. The missing-evidence test returns `UNKNOWN` and HOLD with no local trial. [Config guide](../apps/config-buyer/README.md)
+
+## Configure a testnet run
+
+1. Use the Anjoman testnet account and faucet instructions at [FILL: confirmed account and faucet URLs]. Claim test USDC, fund the escrow used by your key and check the available balance. Record [FILL: confirmed network, chain ID and escrow/payment route]. The external setup steps and chain are unconfirmed here.
+2. Create a testnet API key. Read it into the app's server or CLI environment. The client uses bearer authentication for backend requests. Keep the key out of browser code, task inputs, repositories, screenshots and shared logs. Use public or synthetic inputs.
+3. Set the bid-check limits in that same environment. Choose a writable ledger directory and keep it for the later lookup. Record the effective limits with the run.
 
 ```bash
 read -rsp 'Telegraph testnet API key: ' TELEGRAPH_API_KEY
 printf '\n'
 export TELEGRAPH_API_KEY
+export BUDGET_PER_CALL_USD=0.03
+export BUDGET_PER_RUN_USD=0.30
+export BUDGET_PER_DAY_USD=2.00
 ```
 
-[SCREENSHOT: named key with its value completely hidden.]
+These are the code defaults, in test USDC. Each ask bids 0.01. Fleet also checks the input budget and each machine's quota. The caps check bids before dispatch. The provider controls actual charges. Unknown charges reserve the bid. Above-cap or above-bid charges are recorded in full and the answer is excluded. Both stop later purchases in that run. Daily coordination is process-local. Config Buyer can restore charges and reservations from its local ledger.
 
-## 4. Set limits and run one ticket
+For hosted reviewer access, restrict the app and saved runs at the deployment boundary. Local and serverless spending POSTs accept the optional `RUN_TOKEN` guard. When enabled, an authenticated proxy can supply `X-Run-Token` for the bundled browser consoles. An empty token setting rejects all run POSTs. [App security summary](../README.md#control-testnet-spend)
 
-The client defaults to `https://backend.telegraphprotocol.com` for purchases and `https://devnode.telegraphprotocol.com` for public lookups. Cargo bids 0.01 test USDC per miner. Its caps default to 0.03 per call (`BUDGET_PER_CALL_USD`), 0.30 per run (`BUDGET_PER_RUN_USD`) and 2.00 per UTC day (`BUDGET_PER_DAY_USD`). The UTC-day check covers the current Cargo process.
+## Run one sample on testnet
 
-The ticket includes commodity, positive tons, counterparty, ports, laycan, buy and sell prices in USD, and an optional vessel. Cargo subtracts test USDC at face value for its illustrative margin. [Complete sample ticket](../apps/cargo-clearance/examples/open-corridor.json)
+The configured public read endpoint is `https://devnode.telegraphprotocol.com`. Each app discovers ranked miners and sends `POST /engine/ask/{minerId}` to `https://backend.telegraphprotocol.com` with `intent`, `params` and `maxSpendUsd`. The browser's `POST /api/run` calls the app, which makes the provider requests.
 
-```bash
-# Requires a funded testnet key.
-node apps/cargo-clearance/cli.js apps/cargo-clearance/examples/open-corridor.json
-```
+Choose one command. These commands use the funded key and can place paid testnet requests.
 
-The CLI writes `runs/<run-id>.jsonl` under the working directory, or under `CARGO_LEDGER_DIR` when configured. Copy the ID from the output and inspect it with `cat "${CARGO_LEDGER_DIR:-.}/runs/<run-id>.jsonl"`.
+| App | Command | What to expect |
+| --- | --- | --- |
+| Cargo | `node apps/cargo-clearance/cli.js apps/cargo-clearance/examples/open-corridor.json` | A ticket decision of CLEAR, HOLD or REJECT, with reasons, checks, spend per ton and illustrative margin. The sample name describes the test fixture. Live corridor and sanctions results remain unconfirmed. |
+| Fleet | `FLEET_MODE=testnet node apps/fleet-budget/src/cli.js apps/fleet-budget/examples/guardrails.json` | Three simulated actions, approval or refusal reasons, reported spend and available evidence. The drone request in this input is refused on value. Live readings determine the other evidence-based actions. |
+| Config | `node apps/config-buyer/cli.js apps/config-buyer/examples/warning-trace.json` | VERIFIED requires agreeing usable miner answers and a local pass. The warning-trace check expects a stack trace containing `at emitFixtureWarning`. HOLD exits 2 and includes the available purchase records, issues and any local checks. |
 
-Expect CLEAR, HOLD or REJECT, total intelligence spend, spend per ton, and margin per ton after intelligence. Record what happened, including HOLD; do not preselect a successful outcome.
+## Audit the run
 
-## 5. Follow the shared core
+1. Copy the run ID. Open `runs/<run-id>.jsonl` in the same data directory. Cargo uses `CARGO_LEDGER_DIR` and Fleet uses `FLEET_LEDGER_DIR`, both defaulting locally to the current directory. Config uses `CONFIG_BUYER_DATA_DIR`, defaulting to `apps/config-buyer`.
+2. Match the input and closing result to the events. Record the intent, parameters, miner ID, attempt status, reported cost, signal hash and receipt hashes. The app's run ID ties the records together. Capture the ranked miner list separately when documenting selection. The ledgers do not store that list.
+3. Treat HTTP 402 as `payment_required`, an unpaid attempt with zero recorded charge and no receipt. Keep it in the failure record. Tally miner events with valid reported charges (`ok: true`) separately from the subset with matching hashes. Count reported charges for unusable paid answers in spend. Record an unknown charge as unresolved and show its reservation separately. Reconcile it with the provider before repeating the purchase.
+4. Substitute the run ID below and use the same ledger settings. These commands read public testnet signals. Fleet fixture hashes belong with the fixture evidence.
 
-The client sends the same typed question to several ranked miners. Cargo uses three miners for sanctions matching and two for corridor suspension. The API-key route supports a named-miner endpoint, `POST /engine/ask/{minerId}`; supplying identical typed parameters to several miners is different from asking a router to fill missing answer fields.  ([anjoman.ai](https://anjoman.ai/dashboard/api-keys?utm_source=chatgpt.com))
+| App | Hash lookup command |
+| --- | --- |
+| Cargo | `node apps/cargo-clearance/cli.js --verify RUN_ID` |
+| Fleet | `node apps/fleet-budget/src/cli.js --verify-ledger RUN_ID` |
+| Config | `node apps/config-buyer/cli.js --verify-ledger RUN_ID` |
 
-Inspect [FILL: selected Intent schemas and miner-ranking evidence]. Before each purchase, the app compares the bid to its caps. An unknown charge retains the bid in the budget, and a charge above a cap or the bid is recorded in full. Both stop later purchases in the run. A paid answer missing a receipt hash or signal hash is pending verification. DISAGREE or UNKNOWN produces a hold. AGREE indicates agreement among usable answers.
+The lookup calls `GET /engine/v1/signal/{hash}`. A row is `verified` when the response identifies the same signal and the full receipt-hash set matches. An unresolved charge or missing local hashes yields `pending_verification`. A differing or incomplete lookup yields `mismatch`. A 404 yields `not_found`. Other lookup failures yield `error`. Each of those four statuses gives a nonzero exit. An empty result means there were no eligible rows. The check covers reported hashes. Receipt amounts, settlement and payload rehashing are outside its scope.
 
-[SCREENSHOT: request, miners, cross-check and budget decision.]
+For the submission, capture [FILL: redacted typed requests, miner identities and ranking], [FILL: live purchase count and counting rule], [FILL: signal/receipt hashes, lookup outputs and redacted ledger], [FILL: total and app-specific test USDC spend] and [FILL: end-to-end elapsed time and measurement method]. For CLI timing, measure from command start to process exit and record the Node version. Label live, fixture and injected-test evidence at the point of use. Report a failure, including its reason and resulting decision. See each app's submission draft for its video and reviewer instructions.
 
-## 6. Match the hashes recorded in the ledger
-
-Run `node apps/cargo-clearance/cli.js --verify <run-id>` with the same ledger directory as the original run. The CLI retrieves each recorded signal from `GET /engine/v1/signal/{hash}` on the testnet node at `https://devnode.telegraphprotocol.com`. A row reports `verified` when the response identifies the same signal and reports the same set of receipt hashes as the ledger.
-
-Missing ledger hashes or an unresolved charge produce `pending_verification`. A response with different or missing hashes produces `mismatch`. A 404 produces `not_found`, and other lookup failures produce `error`. Any of these results gives the CLI a nonzero exit code. Payload rehashing, receipt amounts and settlement proofs are outside this check.
-
-Record [FILL: live purchase count], [FILL: total test USDC], [FILL: spend per ton] and [FILL: complete-run elapsed time]. Include confirmed charges for answers later rejected by the app.
-
-[SCREENSHOT: hash comparison, result and observed totals.]
-
-## 7. Reproduce a failure and contribute
-
-Run these examples from the repository root without a live key. The zero-ton Cargo ticket exits 2 before any purchase. The Fleet fixture uses simulated purchases and demonstrates the charging station's safe action when grid-price answers disagree.
-
-```bash
-env -u TELEGRAPH_API_KEY node apps/cargo-clearance/cli.js apps/cargo-clearance/examples/zero-tons.json
-demo_dir=$(mktemp -d)
-env -u TELEGRAPH_API_KEY FLEET_MODE=fixture FLEET_LEDGER_DIR="$demo_dir" \
-  node apps/fleet-budget/src/cli.js apps/fleet-budget/examples/guardrails.json
-```
-
-If authentication fails, check the key. If funds are unavailable, check Available balance. If payment status is uncertain after a timeout, reconcile it before repeating the purchase.
-
-These are testnet demonstrations, with live measurements still to fill. Miner agreement can repeat a shared error, and append-only logging alone does not make records tamper-proof. Reproduce a case and report its request, result and redacted evidence at [FILL: feedback link]; maintenance contact: [FILL: maintainer].
+The ledger records local run events. Durability, hosted execution, actual network coverage and independent adoption require separate evidence. Report a reproducible case with redacted input and output at [FILL: feedback link].

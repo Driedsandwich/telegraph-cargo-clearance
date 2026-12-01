@@ -6,6 +6,7 @@ import { crossCheck } from '../../../packages/core/src/crosscheck.js';
 import { Ledger } from '../../../packages/core/src/ledger.js';
 import { unitsToUsd, usdToUnits } from '../../../packages/core/src/money.js';
 import { pickMiners } from '../../../packages/core/src/pick_miners.js';
+import { redactPrivateText } from '../../../packages/core/src/private_text.js';
 import { Telegraph } from '../../../packages/core/src/telegraph.js';
 import { parseTicket } from './ticket.js';
 
@@ -59,7 +60,17 @@ function evidenceValue({ field }, value) {
 /** @param {unknown} matches */
 function matchesText(matches) {
   if (matches == null) return null;
-  return typeof matches === 'string' ? matches : JSON.stringify(matches);
+  return redactPrivateText(typeof matches === 'string' ? matches : JSON.stringify(matches));
+}
+
+function savedResult(result) {
+  const checks = result.checks.map((check) => ({
+    ...check, target: null, params: {}, reason: redactPrivateText(check.reason),
+    evidence: check.evidence.map((row) => ({ ...row, matches: null, fieldStatus: redactPrivateText(row.fieldStatus) })),
+  }));
+  const cause = checks.find(({ disposition }) => disposition === 'HOLD')
+    ?? checks.find(({ disposition }) => disposition === 'REJECT');
+  return { ...result, ticket: null, checks, reason: cause ? `${cause.step}: ${cause.reason}` : redactPrivateText(result.reason) };
 }
 
 /**
@@ -188,7 +199,7 @@ export async function runCargo(input, { ledgerDir, fetchImpl } = {}) {
   const telegraph = new Telegraph({ fetchImpl });
   const ledger = new Ledger(directory(ledgerDir));
   const runId = randomUUID();
-  ledger.start(runId, ticket);
+  ledger.start(runId, { tons: ticket.tons, buyPriceUsd: ticket.buyPriceUsd, sellPriceUsd: ticket.sellPriceUsd });
   let result;
   try {
     const checks = [];
@@ -215,7 +226,7 @@ export async function runCargo(input, { ledgerDir, fetchImpl } = {}) {
     };
     return result;
   } finally {
-    ledger.close(result ?? { interrupted: true });
+    ledger.close(result ? savedResult(result) : { interrupted: true });
   }
 }
 
@@ -225,7 +236,7 @@ export function readRun(runId, ledgerDir) {
   try {
     const file = readFileSync(join(directory(ledgerDir), 'runs', `${runId}.jsonl`), 'utf8');
     const lastLine = JSON.parse(file.trimEnd().split('\n').at(-1));
-    return lastLine.step === 'close' && lastLine.summary?.runId === runId ? lastLine.summary : null;
+    return lastLine.step === 'close' && lastLine.summary?.runId === runId ? savedResult(lastLine.summary) : null;
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;

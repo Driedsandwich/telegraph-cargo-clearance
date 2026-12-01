@@ -10,6 +10,7 @@ import { Budget, configuredBudgetCaps } from '../src/budget.js';
 import { crossCheck } from '../src/crosscheck.js';
 import { Ledger } from '../src/ledger.js';
 import { pickMiners } from '../src/pick_miners.js';
+import { containsPrivateText, redactPrivateText } from '../src/private_text.js';
 import { Telegraph } from '../src/telegraph.js';
 
 const apiKey = 'anj_FAKE1';
@@ -17,6 +18,20 @@ const intent = 'CRYPTO_PRICE_USD';
 const params = { symbol: 'BTC' };
 const price = { name: 'price_usd', kind: 'number', absTol: 2 };
 const caps = { perCallUsd: 0.03, perRunUsd: 0.30, perDayUsd: 2 };
+
+test('private text detection covers email, phone and long tokens while allowing dates and ordinary labels', () => {
+  for (const sensitive of [
+    'ops+alerts@example.test', 'ｏｐｓ＠ｅｘａｍｐｌｅ．ｔｅｓｔ', '+1 (415) 555-0123', '090-1234-5678',
+    '415.555.0123', '4155550123', 'A1b2C3d4E5f6G7h8I9j0', 'sk_test_A1b2C3d4E5f6G7h8',
+  ]) {
+    assert.equal(containsPrivateText('Contact ' + sensitive), true, sensitive);
+    assert.equal(redactPrivateText('Contact ' + sensitive), 'Contact [REDACTED]', sensitive);
+  }
+  for (const publicText of ['CAISO NP15', '2026-07-15', '2026-07-15T17:00:00Z', 'Port of Seattle Terminal 18',
+    '--experimental-strip-types', 'Node.js 22.17.0']) {
+    assert.equal(containsPrivateText(publicText), false, publicText);
+  }
+});
 
 function mockClient(respond, options = {}) {
   const calls = [];
@@ -159,6 +174,36 @@ test('run caps and shared UTC day caps apply to recorded costs', () => {
   const nextRun = new Budget(limits, store);
   assert.equal(nextRun.canSpend(0.01).allowed, true);
   assert.deepEqual(nextRun.canSpend(0.02), { allowed: false, reason: 'per_day' });
+});
+
+test('a confirmed charge after UTC midnight uses the reservation day and leaves the new day available', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-27T23:59:59Z') });
+  const store = new Map([['2026-11-27', 0.01], ['2026-11-28', 0.015]]);
+  const budget = new Budget({ ...caps, perDayUsd: 0.02 }, store);
+  const { result, readLines } = await check(t, () => {
+    t.mock.timers.setTime(Date.parse('2026-11-28T00:00:01Z'));
+    return paid('p1', { price_usd: 100 });
+  }, ['p1'], { budget, minAnswers: 1 });
+  assert.equal(result.fields.price_usd.verdict, 'AGREE');
+  assert.equal(result.totalCostUsd, 0.01);
+  assert.equal(readLines()[1].budgetDay, '2026-11-27');
+  assert.deepEqual([...store], [['2026-11-27', 0.02], ['2026-11-28', 0.015]]);
+  assert.equal(budget.canSpend(0.005).allowed, true);
+});
+
+test('an unknown charge after UTC midnight keeps the bid on the reservation day', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-27T23:59:59Z') });
+  const store = new Map();
+  const budget = new Budget(caps, store);
+  const { calls, readLines } = await check(t, () => {
+    t.mock.timers.setTime(Date.parse('2026-11-28T00:00:01Z'));
+    throw new Error('Response lost');
+  }, ['p1', 'p2'], { budget });
+  assert.equal(calls.length, 1);
+  assert.equal(readLines()[1].budgetDay, '2026-11-27');
+  assert.equal(readLines()[1].reservedUsd, 0.01);
+  assert.equal(readLines()[2].reason, 'charge_unknown');
+  assert.deepEqual([...store], [['2026-11-27', 0.01]]);
 });
 
 test('budget caps, bids and charges use whole millionths of a dollar', async (t) => {
@@ -314,7 +359,10 @@ test('the key is redacted from errors, returned data, thrown pick errors and all
     assert.ok(!contents.includes(apiKey));
   }
   assert.equal(denied.readLines()[1].reason, 'forbidden');
-  assert.equal(echoed.readLines()[1].resultExcerpt.length, 300);
+  const event = echoed.readLines()[1];
+  assert.equal(Object.hasOwn(event, 'params'), false);
+  assert.equal(Object.hasOwn(event, 'resultExcerpt'), false);
+  assert.deepEqual(event.fieldStatus, { price_usd: 'pending_verification' });
 });
 
 test('a pre-response network error retries a GET once and never retries paid POSTs', async () => {

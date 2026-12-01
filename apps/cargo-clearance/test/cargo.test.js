@@ -114,7 +114,10 @@ test('CLEAR buys three sanctions and two corridor answers through the core picke
     costTestUsdc: 0.01, signalHash: '0xsignal-1', receiptHashes: ['0xreceipt-1'],
     signalUrl: 'https://devnode.telegraphprotocol.com/engine/v1/signal/0xsignal-1',
   });
-  assert.deepEqual(readRun(result.runId, options.ledgerDir), result);
+  const saved = readRun(result.runId, options.ledgerDir);
+  assert.equal(saved.decision, result.decision);
+  assert.deepEqual(saved.economics, result.economics);
+  assert.equal(saved.ticket, null);
   const verification = await new Ledger(options.ledgerDir)
     .verifyRun(result.runId, new Telegraph({ fetchImpl: options.fetchImpl }));
   assert.equal(verification.length, 5);
@@ -193,6 +196,41 @@ test('zero and negative tons are refused with zero fetch calls or ledger writes'
   assert.equal(existsSync(join(options.ledgerDir, 'runs')), false);
 });
 
+test('Cargo refuses private text in every free-text ticket field before discovery or ledger writes', async (t) => {
+  const { options, reads, asks } = harness(t);
+  const route = createCargoServer(options).listeners('request')[0];
+  for (const field of ['counterparty', 'vessel', 'commodity', 'loadPort', 'dischargePort']) {
+    for (const sensitive of ['cargo@example.test', '+1 (415) 555-0123', 'A1b2C3d4E5f6G7h8I9j0']) {
+      const response = await request(route, { body: { ...ticket, [field]: 'Public ' + sensitive } });
+      assert.equal(response.status, 422, field);
+      assert.equal(JSON.parse(response.text).ticket, null);
+      assert.equal(response.text.includes(sensitive), false);
+    }
+  }
+  assert.deepEqual(reads, []);
+  assert.deepEqual(asks, []);
+  assert.equal(existsSync(join(options.ledgerDir, 'runs')), false);
+});
+
+test('Cargo masks contact details in displayed matches and saves only clearance and proof data', async (t) => {
+  const { run, journal, options } = harness(t, (ask) => ask.intent === sanctions
+    ? paid(ask, { matched: true, matches: 'Write to cargo@example.test or call +1 (415) 555-0123.' }) : undefined);
+  const input = { ...ticket, counterparty: 'Example Public Shipping' };
+  const result = await run(input);
+  assert.equal(result.checks[0].evidence[0].matches, 'Write to [REDACTED] or call [REDACTED].');
+  assert.match(result.reason, /Example Public Shipping/);
+  const saved = readRun(result.runId, options.ledgerDir);
+  assert.equal(saved.reason, 'counterparty: Miners agreed on a sanctions match.');
+  assert.equal(saved.ticket, null);
+  assert.equal(saved.checks[0].target, null);
+  assert.equal(saved.checks[0].evidence[0].matches, null);
+  assert.deepEqual(saved.checks[0].evidence[0].receiptHashes, result.checks[0].evidence[0].receiptHashes);
+  const contents = journal(result.runId);
+  assert.doesNotMatch(contents, /Example Public Shipping|cargo@example\.test|555-0123|resultExcerpt/);
+  assert.deepEqual(JSON.parse(contents.split('\n')[0]).input,
+    { tons: ticket.tons, buyPriceUsd: ticket.buyPriceUsd, sellPriceUsd: ticket.sellPriceUsd });
+});
+
 test('a per-run budget refusal holds the affected checks and does not place the refused buys', async (t) => {
   const { run, asks, journal } = harness(t);
   setEnv(t, 'BUDGET_PER_RUN_USD', '0.02');
@@ -205,6 +243,17 @@ test('a per-run budget refusal holds the affected checks and does not place the 
   assert.equal(result.checks[0].evidence[2].purchased, false);
   assert.equal(result.checks[1].evidence[0].budgetReason, 'per_run');
   assert.match(journal(result.runId), /"kind":"budget_refused","reason":"per_run"/);
+});
+
+test('Cargo completes all required purchases at the exact per-run cap', async (t) => {
+  const { run, asks, journal } = harness(t);
+  setEnv(t, 'BUDGET_PER_RUN_USD', '0.05');
+  const result = await run();
+  assert.equal(result.decision, 'CLEAR');
+  assert.deepEqual(result.checks.map(({ verdict }) => verdict), ['AGREE', 'AGREE']);
+  assert.equal(asks.length, 5);
+  assert.equal(result.economics.totalCostTestUsdc, 0.05);
+  assert.doesNotMatch(journal(result.runId), /budget_refused/);
 });
 
 test('a paid but unfulfilled check counts in total, per-ton and per-useful-outcome costs', async (t) => {
@@ -321,7 +370,7 @@ test('Cargo requires a matching run token on local and serverless purchase POSTs
   assert.equal((await request(local, { body: fixture('zero-tons') })).status, 422);
 });
 
-test('HTTP POST and GET return a matching saved run with no API key in JSON or the ledger', async (t) => {
+test('HTTP POST and GET return the same decision and receipts with no API key in JSON or the ledger', async (t) => {
   const { options, journal } = harness(t, (ask) => {
     if (ask.index === 1) return paid(ask, { matched: false, matches: `Echoed ${key}` });
     if (ask.index === 4) return Response.json({ error: `Error ${key}` }, { status: 503 });
@@ -336,7 +385,11 @@ test('HTTP POST and GET return a matching saved run with no API key in JSON or t
   assert.equal(result.checks[0].evidence[0].matches, 'Echoed [REDACTED]');
   const get = await request(route, { url: `/api/runs/${result.runId}`, method: 'GET' });
   assert.equal(get.status, 200);
-  assert.equal(get.text, post.text);
+  const saved = JSON.parse(get.text);
+  assert.equal(saved.runId, result.runId);
+  assert.equal(saved.decision, result.decision);
+  assert.deepEqual(saved.checks[0].evidence[0].receiptHashes, result.checks[0].evidence[0].receiptHashes);
+  assert.equal(saved.checks[0].evidence[0].matches, null);
   for (const output of [post.text, get.text, journal(result.runId)]) {
     assert.equal(output.includes(key), false);
   }
@@ -385,7 +438,7 @@ test('shared HTTP handling accepts a parsed serverless body and safely refuses i
   assert.equal(reads.length + asks.length, 0);
 });
 
-test('the Vercel handler delegates a valid ticket and stores the same completed result', async (t) => {
+test('the Vercel handler delegates a valid ticket and stores its decision and economics', async (t) => {
   const { options } = harness(t);
   setEnv(t, 'CARGO_LEDGER_DIR', options.ledgerDir);
   t.mock.method(globalThis, 'fetch', options.fetchImpl);
@@ -393,7 +446,9 @@ test('the Vercel handler delegates a valid ticket and stores the same completed 
   assert.equal(response.status, 200);
   const result = JSON.parse(response.text);
   assert.equal(result.decision, 'CLEAR');
-  assert.deepEqual(readRun(result.runId, options.ledgerDir), result);
+  const saved = readRun(result.runId, options.ledgerDir);
+  assert.equal(saved.decision, result.decision);
+  assert.deepEqual(saved.economics, result.economics);
 });
 
 test('an unsupported corridor value remains a paid but unusable answer', async (t) => {

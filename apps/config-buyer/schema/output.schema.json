@@ -65,7 +65,19 @@
           "type": "string"
         },
         "task": {
-          "$ref": "input.schema.json#/$defs/task"
+          "anyOf": [
+            { "$ref": "input.schema.json#/$defs/task" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "title", "fixture"],
+              "properties": {
+                "id": { "type": "string" },
+                "title": { "type": "string" },
+                "fixture": { "type": "string" }
+              }
+            }
+          ]
         },
         "decision": {
           "enum": [

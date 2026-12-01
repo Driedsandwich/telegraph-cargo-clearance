@@ -8,6 +8,7 @@ import { crossCheck } from '../../../packages/core/src/crosscheck.js';
 import { Ledger } from '../../../packages/core/src/ledger.js';
 import { unitsToUsd, usdToUnits } from '../../../packages/core/src/money.js';
 import { pickMiners } from '../../../packages/core/src/pick_miners.js';
+import { redactPrivateText } from '../../../packages/core/src/private_text.js';
 import { Telegraph } from '../../../packages/core/src/telegraph.js';
 import { fixtureFetch } from './fixture.js';
 import { validateInput } from './input.js';
@@ -39,13 +40,21 @@ export function ledgerDirectory() {
   return process.env.FLEET_LEDGER_DIR || (process.env.VERCEL ? join(tmpdir(), 'fleet-budget') : process.cwd());
 }
 
+function savedResult(result) {
+  return {
+    ...result,
+    machines: result.machines.map((machine) => ({ ...machine, request: { ...machine.request, params: {} } })),
+    receipts: result.receipts.map((receipt) => ({ ...receipt, fieldStatus: redactPrivateText(receipt.fieldStatus) })),
+  };
+}
+
 /** @param {string} id @param {string} [directory] */
 export function readRun(id, directory = ledgerDirectory()) {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return null;
   try {
     const lines = readFileSync(join(directory, 'runs', `${id}.jsonl`), 'utf8').trimEnd().split('\n');
     const last = JSON.parse(lines.at(-1));
-    return last.step === 'close' && last.summary?.runId === id ? last.summary : null;
+    return last.step === 'close' && last.summary?.runId === id ? savedResult(last.summary) : null;
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
@@ -114,8 +123,8 @@ export async function runFleet(rawInput, {
       minerCount: machine.miners, quotaUsd: settings.quotaUsd, maxPriceUsd };
     const location = { params: expected.params, field: machine.field ?? null, unit: machine.unit ?? null };
 
-    function stop(status, code, reason, { params, field, unit } = location) {
-      ledger.add({ step: `${id}.request`, intent: expected.intent, params, minerId: null,
+    function stop(status, code, reason, { field, unit } = location) {
+      ledger.add({ step: `${id}.request`, intent: expected.intent, minerId: null,
         ok: false, kind: status === 'refused' ? 'request_refused' : 'request_failed', reason: `${code}: ${reason}` });
       return { status, code, reason, field, unit, costUsd: 0, evidence: noEvidence(`${machine.subject} input unavailable. ${reason}`) };
     }
@@ -225,7 +234,7 @@ export async function runFleet(rawInput, {
       }
     }
     if (!outcome && code !== 'worker_request') {
-      ledger.add({ step: `${id}.outcome`, intent: expected.intent, params: expected.params, minerId: null,
+      ledger.add({ step: `${id}.outcome`, intent: expected.intent, minerId: null,
         ok: false, kind: 'worker_outcome', reason: 'The machine did not confirm its action over IPC.' });
     }
     const confirmed = outcome ?? chooseAction(id, noEvidence(code === 'worker_request'
@@ -234,7 +243,7 @@ export async function runFleet(rawInput, {
       value: evidence.value, verdict: evidence.verdict, costUsd };
   }
 
-  ledger.start(runId, { mode, input });
+  ledger.start(runId, { mode, scenario: input.scenario, budgetUsd: input.budgetUsd });
   const sessions = new Map();
   let result;
   try {
@@ -257,6 +266,6 @@ export async function runFleet(rawInput, {
     return result;
   } finally {
     await Promise.all([...sessions.values()].map((session) => session?.close()));
-    ledger.close(result ?? { interrupted: true, totalCostUsd: unitsToUsd(spend) });
+    ledger.close(result ? savedResult(result) : { interrupted: true, totalCostUsd: unitsToUsd(spend) });
   }
 }

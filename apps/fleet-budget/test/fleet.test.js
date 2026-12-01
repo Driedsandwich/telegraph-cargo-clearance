@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Ledger } from '../../../packages/core/src/ledger.js';
 import { Telegraph } from '../../../packages/core/src/telegraph.js';
 import { fixtureFetch } from '../src/fixture.js';
+import { InputError } from '../src/input.js';
 import { readRun, runFleet } from '../src/run.js';
 
 const balanced = () => JSON.parse(readFileSync(new URL('../examples/balanced.json', import.meta.url)));
@@ -34,6 +35,31 @@ function setup(t, input, overrides = {}) {
   const events = (id) => contents(id).trim().split('\n').map(JSON.parse);
   return { calls, directory, fetchImpl, run, contents, events };
 }
+
+test('Fleet refuses private text in free-form locations before starting workers or fetching', async (t) => {
+  const input = balanced();
+  const { directory, calls, run } = setup(t, input, {
+    forkImpl() { assert.fail('Invalid input must never be sent to a worker'); },
+  });
+  for (const [id, field] of [
+    ['rover', 'origin'], ['rover', 'destination'], ['station', 'node_or_zone'], ['drone', 'site'],
+  ]) {
+    const machine = input.machines[id];
+    const publicValue = machine[field];
+    for (const sensitive of ['fleet@example.test', '+44 20 7946 0958', 'A1b2C3d4E5f6G7h8I9j0']) {
+      machine[field] = publicValue + ' ' + sensitive;
+      await assert.rejects(run(), (error) => {
+        assert.ok(error instanceof InputError);
+        assert.match(error.message, /must omit email addresses, phone numbers, and credentials/);
+        assert.equal(error.message.includes(sensitive), false);
+        return true;
+      });
+    }
+    machine[field] = publicValue;
+  }
+  assert.deepEqual(calls, []);
+  assert.equal(existsSync(join(directory, 'runs')), false);
+});
 
 test('value at or below the full check price is refused without any fetch', async (t) => {
   const input = balanced();
@@ -246,6 +272,29 @@ test('weather schema maps the public site to a current parameter and uses typed 
   assert.equal(result.machines[2].value, 68);
 });
 
+test('Fleet keeps the drone grounded with UNKNOWN when the weather schema lacks a temperature unit', async (t) => {
+  const { run, events } = setup(t, only(balanced(), ['drone']));
+  const calls = [];
+  const result = await run({ async fetchImpl(url, { method }) {
+    calls.push({ url, method });
+    return Response.json({
+      input_schema: { properties: { location: { type: 'string' } } },
+      output_schema: { properties: { temperature: { type: 'number' } } },
+    });
+  } });
+  assert.deepEqual(calls, [
+    { url: 'https://devnode.telegraphprotocol.com/engine/v1/intents/WEATHER_CHECK_TEMPERATURE', method: 'GET' },
+  ]);
+  const drone = result.machines.find(({ id }) => id === 'drone');
+  assert.equal(drone.router.status, 'failed');
+  assert.equal(drone.router.code, 'weather_schema');
+  assert.equal(drone.verdict, 'UNKNOWN');
+  assert.equal(drone.action, 'Keep drone grounded');
+  assert.equal(result.budget.spentUsd, 0);
+  assert.deepEqual(result.receipts, []);
+  assert.equal(events(result.runId).find(({ step }) => step === 'drone.request').kind, 'request_failed');
+});
+
 test('a string temperature leaves the drone grounded despite two paid responses', async (t) => {
   const input = only(balanced(), ['drone']);
   const { run, fetchImpl } = setup(t, input);
@@ -264,11 +313,20 @@ test('a string temperature leaves the drone grounded despite two paid responses'
   assert.deepEqual(result.receipts.map(({ value }) => value), [null, null]);
 });
 
-test('the saved run and receipt signals can be read back from the core ledger', async (t) => {
+test('Fleet saves decisions and verifiable receipts without the free-form locations', async (t) => {
   const input = only(balanced(), ['rover']);
-  const { run, directory } = setup(t, input);
+  const { run, directory, calls, contents } = setup(t, input);
   const result = await run();
-  assert.deepEqual(readRun(result.runId, directory), result);
+  const saved = readRun(result.runId, directory);
+  assert.deepEqual(saved.budget, result.budget);
+  assert.deepEqual(saved.receipts, result.receipts);
+  assert.deepEqual(saved.machines.map(({ action }) => action), result.machines.map(({ action }) => action));
+  assert.deepEqual(saved.machines.map(({ request }) => request.params), [{}, {}, {}]);
+  assert.equal(calls.find(({ method }) => method === 'POST').body.params.origin, input.machines.rover.origin);
+  for (const location of [input.machines.rover.origin, input.machines.rover.destination,
+    input.machines.station.node_or_zone, input.machines.drone.site]) {
+    assert.equal(contents(result.runId).includes(location), false);
+  }
   assert.equal(readRun('../other-run', directory), null);
   const verified = await new Ledger(directory).verifyRun(result.runId, new Telegraph({
     fetchImpl: async (url, { headers }) => {

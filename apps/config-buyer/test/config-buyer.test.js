@@ -12,7 +12,7 @@ import vercel from '../api/run.js';
 import { createAppServer } from '../server.js';
 import { mapAnswer } from '../src/mapping.js';
 import { INTENT, run } from '../src/run.js';
-import { dashboard, getRun } from '../src/storage.js';
+import { dashboard, dayStore, getRun } from '../src/storage.js';
 import { InputError, listTasks, resolveTask } from '../src/tasks.js';
 import { VERIFIER_TIMEOUT_MS, verifyCandidate } from '../src/verifier.js';
 
@@ -199,6 +199,25 @@ test('budget refusals and HTTP 402 are attempts, leave no purchase row, and skip
   assert.equal(refused.calls.filter(({ method }) => method === 'POST').length, 0);
 });
 
+test('Config holds without purchasing or running a verifier when miner discovery fails', async (t) => {
+  const options = await workspace(t);
+  const calls = [];
+  const result = await run(warning, { ...options, async fetchImpl(url, { method }) {
+    calls.push({ url, method });
+    return Response.json({ error: 'Discovery unavailable' }, { status: 503 });
+  } });
+  assert.deepEqual(calls, [
+    { url: 'https://devnode.telegraphprotocol.com/engine/v1/intents/' + INTENT + '/miners', method: 'GET' },
+  ]);
+  assert.equal(result.decision, 'HOLD');
+  assert.equal(result.verdict, 'UNKNOWN');
+  assert.equal(result.issues[0].code, 'miner_lookup_failed');
+  assert.equal(result.totalCostUsd, 0);
+  assert.deepEqual(result.purchases, []);
+  assert.deepEqual(result.checks, []);
+  assert.equal(getRun(options.root, result.runId).decision, 'HOLD');
+});
+
 test('Config restores unknown-charge reservations from its existing ledger', async (t) => {
   const options = await workspace(t);
   const first = fake([traces[0], traces[0]], { costs: [null, 0.01] });
@@ -216,6 +235,24 @@ test('Config restores unknown-charge reservations from its existing ledger', asy
     budgetCaps: { ...caps, perDayUsd: 0.01 } });
   assert.equal(second.calls.filter(({ method }) => method === 'POST').length, 0);
   assert.match(refused.issues[0].message, /per_day/);
+});
+
+test('Config restores each purchase against the UTC day on which it was reserved', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-27T23:59:59Z') });
+  const options = await workspace(t);
+  const mock = fake(traces, { costs: [0.007, 0.01] });
+  const result = await run(warning, { ...options, async fetchImpl(url, init) {
+    if (init.method === 'POST') t.mock.timers.setTime(Date.parse('2026-11-28T00:00:01Z'));
+    return mock.fetchImpl(url, init);
+  } });
+  assert.equal(result.totalCostUsd, 0.017);
+  const name = `${result.runId}.jsonl`;
+  const journal = await readFile(join(options.root, 'runs', name), 'utf8');
+  const restored = join(options.root, 'restored');
+  await mkdir(join(restored, 'runs'), { recursive: true });
+  await writeFile(join(restored, 'runs', name), journal);
+  assert.equal(dayStore(restored).get('2026-11-27'), 7_000n);
+  assert.equal(dayStore(restored).get('2026-11-28'), 10_000n);
 });
 
 test('Config does not run a candidate when one paid answer is pending verification', async (t) => {
@@ -269,6 +306,59 @@ test('custom task requests cannot add a flag, path, command or credential', asyn
   }
   assert.equal(telegraph.calls.length, 0);
   await assert.rejects(readdir(join(options.root, 'runs')), { code: 'ENOENT' });
+});
+
+test('Config refuses private text in custom questions and titles before discovery or ledger writes', async (t) => {
+  const options = await workspace(t);
+  const task = resolveTask(warning);
+  const mock = fake([]);
+  const cases = [];
+  for (const field of ['title', 'question']) {
+    for (const sensitive of ['config@example.test', '090-1234-5678', 'A1b2C3d4E5f6G7h8I9j0']) {
+      cases.push({ field, sensitive });
+    }
+  }
+  cases.push({ field: 'id', sensitive: 'a1b2c3d4e5f6g7h8i9j0' });
+  for (const { field, sensitive } of cases) {
+    await assert.rejects(run({ task: { ...task, [field]: sensitive } }, { ...options, ...mock }), (error) => {
+      assert.ok(error instanceof InputError);
+      assert.match(error.message, /must omit email addresses, phone numbers, and credentials/);
+      assert.equal(error.message.includes(sensitive), false);
+      return true;
+    });
+  }
+  assert.deepEqual(mock.calls, []);
+  await assert.rejects(readdir(join(options.root, 'runs')), { code: 'ENOENT' });
+});
+
+test('Config masks private research previews and saves task metadata, verdicts and receipt proof', async (t) => {
+  const options = await workspace(t);
+  const task = { ...resolveTask(warning), title: 'Custom warning test',
+    question: 'Which flag adds stack frames to process warnings?' };
+  const mock = fake([traces[0], traces[0]]);
+  const result = await run({ task }, { ...options, async fetchImpl(url, init) {
+    const response = await mock.fetchImpl(url, init);
+    if (init.method !== 'POST') return response;
+    const purchase = await response.json();
+    return Response.json({ ...purchase, result: {
+      answer: purchase.result.answer, sources: { contact: 'config@example.test' },
+      brief: 'An upstream note with 415.555.0123 and A1b2C3d4E5f6G7h8I9j0.',
+    } });
+  } });
+  assert.equal(result.decision, 'VERIFIED');
+  assert.equal(mock.calls[1].request.params.question, task.question);
+  assert.equal(result.purchases[0].value.sources, '{"contact":"[REDACTED]"}');
+  assert.equal(result.purchases[0].value.brief, 'An upstream note with [REDACTED] and [REDACTED].');
+  assert.match(result.checks[0].stderr, /emitFixtureWarning/);
+  const saved = getRun(options.root, result.runId);
+  assert.deepEqual(saved.task, { id: task.id, title: task.title, fixture: task.fixture });
+  assert.equal(saved.decision, 'VERIFIED');
+  assert.deepEqual(saved.purchases[0].receiptHashes, result.purchases[0].receiptHashes);
+  assert.deepEqual(saved.purchases[0].value, { answer: null, sources: null, brief: null });
+  assert.equal(saved.checks[0].stderr, '');
+  const journal = await readFile(join(options.root, 'runs', result.runId + '.jsonl'), 'utf8');
+  assert.equal(journal.includes(task.question), false);
+  assert.doesNotMatch(journal, /config@example\.test|415\.555\.0123|A1b2C3d4E5f6G7h8I9j0|An upstream note|emitFixtureWarning|resultExcerpt/);
 });
 
 async function customFixture(options, source) {
@@ -370,7 +460,14 @@ test('local HTTP routes serve the app, catalogue and persisted runs', async (t) 
   assert.equal(post.body.decision, 'VERIFIED');
   assert.equal(new Date(post.body.completedAt).toISOString(), post.body.completedAt);
   const lookup = await callEndpoint(listener, 'GET', `/api/runs/${post.body.runId}`);
-  assert.deepEqual(lookup, post);
+  assert.equal(lookup.status, 200);
+  assert.equal(lookup.body.runId, post.body.runId);
+  assert.equal(lookup.body.decision, post.body.decision);
+  assert.equal(lookup.body.verifiedCandidate, post.body.verifiedCandidate);
+  assert.deepEqual(lookup.body.purchases[0].receiptHashes, post.body.purchases[0].receiptHashes);
+  assert.equal(lookup.body.task.title, post.body.task.title);
+  assert.equal(Object.hasOwn(lookup.body.task, 'question'), false);
+  assert.equal(lookup.body.checks[0].stderr, '');
   const history = await callEndpoint(listener, 'GET', '/api/runs');
   assert.equal(history.body.leaderboard.verifiedCount, 1);
   assert.equal((await callEndpoint(listener, 'GET', '/api/runs/bad')).status, 404);

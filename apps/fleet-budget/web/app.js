@@ -44,7 +44,7 @@ function lane(machine, receipts, fixture) {
   header.append(element('h3', machine.label), element('span', machine.verdict, `badge ${color}`));
   const data = element('dl');
   const query = Object.values(machine.request.params).join(machine.id === 'rover' ? ' → ' : ' · ');
-  detail(data, 'Request', machine.request.intent, `${machine.request.decision} ${query}`);
+  detail(data, 'Request', machine.request.intent, [machine.request.decision, query].filter(Boolean).join(' '));
   const routerLabel = { bought: fixture ? 'Would buy (fixture)' : 'Bought', refused: 'Refused', failed: 'Failed' }[machine.router.status];
   detail(data, 'Router', element('strong', routerLabel), machine.router.reason);
   const median = machine.value !== null && machine.verdict !== 'AGREE' ? ' median' : '';

@@ -80,7 +80,7 @@ function evidenceRow(item) {
 function checkSummary(check) {
   const item = element('li');
   const line = element('div', undefined, 'check-top');
-  const name = element('strong', `${labels[check.step]} · ${check.target}`);
+  const name = element('strong', check.target ? `${labels[check.step]} · ${check.target}` : labels[check.step]);
   const state = element('span', `${check.verdict} · ${check.disposition}`, 'check-state');
   state.dataset.state = check.disposition;
   line.append(name, state);

@@ -3,10 +3,11 @@ import { Budget } from '../../../packages/core/src/budget.js';
 import { crossCheck } from '../../../packages/core/src/crosscheck.js';
 import { Ledger } from '../../../packages/core/src/ledger.js';
 import { pickMiners } from '../../../packages/core/src/pick_miners.js';
+import { redactPrivateText } from '../../../packages/core/src/private_text.js';
 import { Telegraph } from '../../../packages/core/src/telegraph.js';
 import { mapAnswer } from './mapping.js';
 import { InputError, resolveTask } from './tasks.js';
-import { dashboard, dataDir, dayStore } from './storage.js';
+import { dashboard, dataDir, dayStore, savedResult, taskMetadata } from './storage.js';
 import { verifyCandidate } from './verifier.js';
 
 export const INTENT = 'RESEARCH_QUERY_GENERAL';
@@ -14,14 +15,16 @@ const BID_USD = 0.01;
 
 /** @param {unknown} value @param {number} limit */
 function textPreview(value, limit) {
-  return typeof value === 'string' ? value.slice(0, limit) : null;
+  return typeof value === 'string' ? redactPrivateText(value).slice(0, limit) : null;
 }
 
 /** @param {unknown} value */
 function sourcesPreview(value) {
   if (value == null) return null;
   const json = JSON.stringify(value);
-  return json.length <= 8_000 ? value : json.slice(0, 8_000) + '…';
+  const redacted = redactPrivateText(json);
+  if (redacted.length > 8_000) return redacted.slice(0, 8_000) + '…';
+  return redacted === json ? value : redacted;
 }
 
 /** @param {unknown} value @param {string} secret */
@@ -57,7 +60,7 @@ export async function run(input, { root = dataDir(), fetchImpl, verifierOptions,
 
   const result = { runId, network: 'testnet', nodeVersion: process.version, task, decision: 'HOLD',
     verdict: 'UNKNOWN', verifiedCandidate: null, totalCostUsd: 0, purchases: [], checks: [], issues: [] };
-  ledger.start(runId, { task, intent: INTENT, params, network: 'testnet' });
+  ledger.start(runId, { task: taskMetadata(task) });
 
   try {
     if (!key) {
@@ -68,7 +71,7 @@ export async function run(input, { root = dataDir(), fetchImpl, verifierOptions,
     }
   } finally {
     result.completedAt = new Date().toISOString();
-    ledger.close(result);
+    ledger.close(savedResult(result));
   }
   return { ...result, ...dashboard(root) };
 }
@@ -118,7 +121,7 @@ async function buyAndVerify({ task, result, telegraph, ledger, budget, params, r
     budget,
     ledger: {
       add(event) {
-        ledger.add({ ...event, params: { ...event.params, recordedAt: new Date().toISOString() } });
+        ledger.add(event);
         if (event.kind) {
           const detail = event.reason ? ` (${event.reason})` : '';
           result.issues.push({ input: 'purchase', code: event.kind, minerId: event.minerId,
@@ -160,8 +163,8 @@ async function buyAndVerify({ task, result, telegraph, ledger, budget, params, r
     let check;
     try {
       check = await verifyCandidate(task, candidate, verifierOptions);
-      check.stdout = hideKey(check.stdout);
-      check.stderr = hideKey(check.stderr);
+      check.stdout = redactPrivateText(hideKey(check.stdout));
+      check.stderr = redactPrivateText(hideKey(check.stderr));
     } catch {
       check = { candidate, passed: false, exitCode: null, timedOut: false,
         stdout: '', stderr: '', reason: 'verifier_error' };

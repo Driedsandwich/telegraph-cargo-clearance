@@ -3,14 +3,13 @@ import { join } from 'node:path';
 
 /** @typedef {import('./telegraph.js').Telegraph} Telegraph */
 /** @typedef {import('./telegraph.js').MinerId} MinerId */
-/** @typedef {import('./telegraph.js').Params} Params */
 /**
  * @typedef {{
- *   step: string, intent: string, params?: Params, minerId: MinerId, ok: boolean,
+ *   step: string, intent: string, minerId: MinerId, ok: boolean,
  *   kind?: string | null, reason?: string, costUsd?: number, reservedUsd?: number, reportedCostUsd?: number,
+ *   budgetDay?: string,
  *   signalHash?: string | null,
- *   receiptHashes?: string[], latencyMs?: number | null, fieldStatus?: Record<string, string>,
- *   resultExcerpt?: string | null
+ *   receiptHashes?: string[], latencyMs?: number | null, fieldStatus?: Record<string, string>
  * }} LedgerEvent
  * @typedef {{ line: number, signalHash: string | null, status: 'verified' | 'pending_verification' | 'mismatch' | 'not_found' | 'error' }} Verification
  */
@@ -66,12 +65,12 @@ export class Ledger {
 
   /** @param {LedgerEvent} event */
   add({
-    step, intent, params, minerId, ok, kind = null, reason, costUsd = 0, reservedUsd, reportedCostUsd, signalHash = null,
-    receiptHashes = [], latencyMs = null, fieldStatus = {}, resultExcerpt = null,
+    step, intent, minerId, ok, kind = null, reason, costUsd = 0, reservedUsd, reportedCostUsd, budgetDay, signalHash = null,
+    receiptHashes = [], latencyMs = null, fieldStatus = {},
   }) {
     this.#append({
-      step, intent, params, minerId, ok, kind, reason, costUsd, reservedUsd, reportedCostUsd, signalHash,
-      receiptHashes, latencyMs, fieldStatus, resultExcerpt: resultExcerpt?.slice(0, 300) ?? null,
+      step, intent, minerId, ok, kind, reason, costUsd, reservedUsd, reportedCostUsd, budgetDay, signalHash,
+      receiptHashes, latencyMs, fieldStatus,
     });
   }
 
