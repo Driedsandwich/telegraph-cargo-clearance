@@ -32,7 +32,7 @@ npm test
 
 The desk listens at `http://127.0.0.1:8787` by default. Set `PORT` to change the port. The static sample is at `/mockup.html`. For the Vercel Node handler at `api/run.js`, use the app as the project root and include source files outside that directory so the function can load `packages/core`. If hosting the web UI in the same project, serve `web` as the static output. Restrict access to any hosted endpoint that can spend an account’s test balance.
 
-The examples contain illustrative trade inputs. Current corridor conditions, the current listing status of PDVSA, and live miner answers are 未確認. The tests simulate a match on the named public entity and an unresolved answer for a far-future laycan.
+The examples contain illustrative trade inputs. Current corridor conditions, the current listing status of PDVSA, and live miner answers are not yet verified. The tests simulate a match on the named public entity and an unresolved answer for a far-future laycan.
 
 | Example | Scenario used offline |
 | --- | --- |
@@ -104,7 +104,7 @@ The command calls core `Ledger.verifyRun(runId, telegraph)`. It re-reads each re
 - The daily cap is shared within a process and resets when it restarts. Serverless instances have separate caps and ephemeral ledgers. Durable shared spend and ledger storage would be needed for a multi-instance desk.
 - Core exposes confirmed costs from normalized paid responses. The app cannot attribute an unconfirmed charge after a transport failure. Check account spend and the ledger before retrying an interrupted request, which could buy the same evidence again.
 - The desk compares miner answers. Name-only screening lacks entity identifiers such as IMO numbers, and agreement cannot establish source independence, cargo origin, title, or assayed quality.
-- Live testnet pricing, miner coverage, receipts, response times and hosted behavior are 未確認. The test suite uses fake fetches. Sequential asks can exceed a hosted function’s execution time.
+- Live testnet pricing, miner coverage, receipts, response times and hosted behavior are not yet verified. The test suite uses fake fetches. Sequential asks can exceed a hosted function’s execution time.
 
 ## Commercial answers
 
@@ -114,4 +114,4 @@ The command calls core `Ledger.verifyRun(runId, telegraph)`. It re-reads each re
 | What does it improve? | It puts the check that affected the decision, the purchased evidence and the recorded spend per ton on one screen. Time saved per ticket and charge per useful outcome in live use are [TO FILL AFTER LIVE RUN]. |
 | What works today? | The offline suite exercises screening, corridor resolution, conservative decisions, cost accounting, API responses and ledger verification with simulated Telegraph replies. Live coverage and receipt success are [TO FILL AFTER LIVE RUN]. |
 | Why adopt it and what remains before production? | Try it as a desk-review aid to see whether evidence and spend are easier to review together. Production would need independent screening validation, entity identifiers, access controls and durable shared accounting. Live comparison against the desk’s review process is [TO FILL AFTER LIVE RUN]. |
-| How can someone try it and who maintains it? | Start with `npm test` and the zero-ton CLI example, then use a funded Anjoman testnet key for a sample ticket. Maintenance is in the app directory of this workspace. A named owner and support process are 未確認. |
+| How can someone try it and who maintains it? | Start with `npm test` and the zero-ton CLI example, then use a funded Anjoman testnet key for a sample ticket. Maintained by Shintaku Era (GitHub user Driedsandwich) through the repository issue tracker. |
