@@ -8,36 +8,44 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
+  <div class="mockup-banner">STATIC MOCKUP · example values · nothing was bought</div>
   <header class="masthead">
     <div class="wrap masthead-inner">
       <a class="brand" href="/">Fleet budget</a>
-      <span class="network">Testnet</span>
     </div>
   </header>
   <main class="wrap">
     <section class="run-header" aria-labelledby="title">
-      <div><h1 id="title">Fleet decisions</h1><p class="muted">Guardrails · Sample run</p></div>
-      <form class="run-controls">
-        <label class="sr-only" for="scenario">Scenario</label>
-        <select id="scenario"><option>Guardrails</option><option>Balanced shift</option><option>Tight budget</option></select>
-        <button type="button">Run fleet</button>
-      </form>
+      <div><h1 id="title">Fleet decisions</h1><p class="muted">Guardrails</p></div>
+      <div class="run-controls">
+        <label for="scenario">Scenario
+          <select id="scenario"><option>Guardrails</option><option>Balanced shift</option><option>Tight budget</option></select>
+        </label>
+        <div class="run-action">
+          <div class="run-buttons">
+            <button type="button" aria-describedby="spend-notice">Run fleet</button>
+            <span class="network">Static example</span>
+            <button type="button" class="secondary" popovertarget="sample-input">Edit run input</button>
+          </div>
+          <p class="spend-notice" id="spend-notice">Spends test USDC on Telegraph testnet (no real money). Up to 0.07 test USDC per run.</p>
+        </div>
+      </div>
     </section>
-    <details class="input-panel">
-      <summary>Edit run input</summary>
+    <div class="input-panel mockup-editor" id="sample-input" popover>
       <p>Use public sites and company names. Request parameters sent to Telegraph are public.</p>
       <label for="run-input">Run input JSON</label>
-      <textarea id="run-input" rows="10" spellcheck="false">{ "budgetUsd": 0.07, "scenario": "guardrails", "machines": { … } }</textarea>
-    </details>
-    <section class="budget" aria-labelledby="budget-title">
+      <textarea id="run-input" rows="2" spellcheck="false">{ "budgetUsd": 0.07, "scenario": "guardrails", "machines": { … } }</textarea>
+    </div>
+    <section class="budget" aria-labelledby="run-result">
+      <h2 id="run-result" class="result-status" data-state="fixture">SAMPLE · nothing was bought</h2>
       <div class="budget-main">
-        <h2 id="budget-title">Shared run budget</h2>
-        <p class="metric">$0.05 <span class="metric-context">/ $0.07 test USDC</span></p>
+        <h3 id="budget-title">Shared run budget</h3>
+        <p class="metric">0.05 <span class="metric-context">test USDC / 0.07 test USDC</span></p>
         <progress aria-label="Shared budget spent" value="0.05" max="0.07"></progress>
-        <p class="budget-detail">$0.02 remaining</p>
+        <p class="budget-detail">0.02 test USDC remaining</p>
       </div>
       <div class="budget-stat"><h3>Useful outcomes</h3><p class="metric">1 <span class="metric-context">/ 3 machines</span></p></div>
-      <div class="budget-stat"><h3>Cost per useful outcome</h3><p class="metric">$0.05 <span class="metric-context">test USDC</span></p></div>
+      <div class="budget-stat"><h3>Cost per useful outcome</h3><p class="metric">0.05 <span class="metric-context">test USDC</span></p></div>
     </section>
     <section aria-labelledby="machines-title">
       <h2 class="section-title" id="machines-title">Machine lanes</h2>
@@ -47,38 +55,38 @@
           <p class="action">Take route now</p>
           <p class="explanation">Route duration 1,110 s is within the 1,800 s limit.</p>
           <dl><div><dt>Request</dt><dd>ROUTE_ETA_GENERAL <small>Port of Seattle Terminal 18 → Seattle Convention Center</small></dd></div>
-          <div><dt>Router</dt><dd><strong>Bought</strong><small>$0.40 estimated loss exceeds the $0.02 maximum bid.</small></dd></div>
-          <div><dt>Value</dt><dd>1,110 s</dd></div><div><dt>Cost / quota</dt><dd class="lane-cost">$0.02 / $0.02</dd></div></dl>
+          <div><dt>Router</dt><dd><strong>Would buy (sample)</strong><small>$0.40 estimated loss exceeds the 0.02 test USDC maximum bid.</small></dd></div>
+          <div><dt>Value</dt><dd>1,110 s</dd></div><div><dt>Cost / quota</dt><dd class="lane-cost">0.02 test USDC / 0.02 test USDC</dd></div><div><dt>Example receipts</dt><dd><span class="hash">0x…example</span><span class="hash">0x…example</span></dd></div></dl>
         </article>
         <article class="lane">
           <header class="lane-header"><h3>Solar charging station</h3><span class="badge hold">DISAGREE</span></header>
           <p class="action">Wait to charge</p>
           <p class="explanation">Grid price readings disagree across the selected miners.</p>
           <dl><div><dt>Request</dt><dd>GRID_POWER_PRICE_GENERAL <small>PJM WESTERN HUB · 2026-07-15T17:00:00Z</small></dd></div>
-          <div><dt>Router</dt><dd><strong>Bought</strong><small>$0.35 estimated loss exceeds the $0.03 maximum bid.</small></dd></div>
-          <div><dt>Value</dt><dd>58 USD/MWh median</dd></div><div><dt>Cost / quota</dt><dd class="lane-cost">$0.03 / $0.03</dd></div></dl>
+          <div><dt>Router</dt><dd><strong>Would buy (sample)</strong><small>$0.35 estimated loss exceeds the 0.03 test USDC maximum bid.</small></dd></div>
+          <div><dt>Value</dt><dd>58 USD/MWh median</dd></div><div><dt>Cost / quota</dt><dd class="lane-cost">0.03 test USDC / 0.03 test USDC</dd></div><div><dt>Example receipts</dt><dd><span class="hash">0x…example</span><span class="hash">0x…example</span><span class="hash">0x…example</span></dd></div></dl>
         </article>
         <article class="lane">
           <header class="lane-header"><h3>Inspection drone</h3><span class="badge neutral">UNKNOWN</span></header>
           <p class="action">Keep drone grounded</p>
           <p class="explanation">Temperature check was refused on value.</p>
           <dl><div><dt>Request</dt><dd>WEATHER_CHECK_TEMPERATURE <small>Tacoma Narrows Airport, WA</small></dd></div>
-          <div><dt>Router</dt><dd><strong>Refused</strong><small>$0.01 estimated loss must exceed the $0.02 maximum bid.</small></dd></div>
-          <div><dt>Value</dt><dd>Unavailable</dd></div><div><dt>Cost / quota</dt><dd class="lane-cost">$0.00 / $0.02</dd></div></dl>
+          <div><dt>Router</dt><dd><strong>Refused</strong><small>$0.01 estimated loss must exceed the 0.02 test USDC maximum bid.</small></dd></div>
+          <div><dt>Value</dt><dd>Unavailable</dd></div><div><dt>Cost / quota</dt><dd class="lane-cost">0.00 test USDC / 0.02 test USDC</dd></div><div><dt>Example receipts</dt><dd>Unavailable</dd></div></dl>
         </article>
       </div>
     </section>
     <section class="receipts" aria-labelledby="receipts-title">
-      <div class="receipts-heading"><h2 class="section-title" id="receipts-title">Purchase receipts</h2><span class="muted">5 purchases</span></div>
+      <div class="receipts-heading"><h2 class="section-title" id="receipts-title">Purchase receipts</h2><span class="muted">5 example purchases</span></div>
       <div class="table-scroll" role="region" aria-label="Purchase receipts table" tabindex="0">
         <table>
           <thead><tr><th scope="col">Step</th><th scope="col">Intent</th><th scope="col">Miner</th><th scope="col">Value</th><th scope="col">Field status</th><th scope="col">Test USDC</th><th scope="col">Signal hash</th><th scope="col">Receipt hashes</th></tr></thead>
           <tbody>
-            <tr><td>rover.minerAsk</td><td>ROUTE_ETA_GENERAL</td><td>route-a</td><td>1080 s</td><td>ok</td><td>$0.01</td><td><a class="hash" href="https://devnode.telegraphprotocol.com/engine/v1/signal/fixture-route-a">fixture-route-a</a></td><td class="hash">receipt-route-a</td></tr>
-            <tr><td>rover.minerAsk</td><td>ROUTE_ETA_GENERAL</td><td>route-b</td><td>1140 s</td><td>ok</td><td>$0.01</td><td><a class="hash" href="https://devnode.telegraphprotocol.com/engine/v1/signal/fixture-route-b">fixture-route-b</a></td><td class="hash">receipt-route-b</td></tr>
-            <tr><td>station.minerAsk</td><td>GRID_POWER_PRICE_GENERAL</td><td>grid-a</td><td>55 USD/MWh</td><td>ok</td><td>$0.01</td><td><a class="hash" href="https://devnode.telegraphprotocol.com/engine/v1/signal/fixture-grid-a">fixture-grid-a</a></td><td class="hash">receipt-grid-a</td></tr>
-            <tr><td>station.minerAsk</td><td>GRID_POWER_PRICE_GENERAL</td><td>grid-b</td><td>125 USD/MWh</td><td>ok</td><td>$0.01</td><td><a class="hash" href="https://devnode.telegraphprotocol.com/engine/v1/signal/fixture-grid-b">fixture-grid-b</a></td><td class="hash">receipt-grid-b</td></tr>
-            <tr><td>station.minerAsk</td><td>GRID_POWER_PRICE_GENERAL</td><td>grid-c</td><td>58 USD/MWh</td><td>ok</td><td>$0.01</td><td><a class="hash" href="https://devnode.telegraphprotocol.com/engine/v1/signal/fixture-grid-c">fixture-grid-c</a></td><td class="hash">receipt-grid-c</td></tr>
+            <tr><td data-label="Step"><div>rover.minerAsk</div></td><td data-label="Intent"><div>ROUTE_ETA_GENERAL</div></td><td data-label="Miner"><div>route-a</div></td><td data-label="Value"><div>1080 s</div></td><td data-label="Field status"><div>ok</div></td><td data-label="Test USDC"><div>0.01 test USDC</div></td><td data-label="Signal hash"><div><span class="hash">0x…example</span></div></td><td data-label="Receipt hashes"><div><span class="hash">0x…example</span></div></td></tr>
+            <tr><td data-label="Step"><div>rover.minerAsk</div></td><td data-label="Intent"><div>ROUTE_ETA_GENERAL</div></td><td data-label="Miner"><div>route-b</div></td><td data-label="Value"><div>1140 s</div></td><td data-label="Field status"><div>ok</div></td><td data-label="Test USDC"><div>0.01 test USDC</div></td><td data-label="Signal hash"><div><span class="hash">0x…example</span></div></td><td data-label="Receipt hashes"><div><span class="hash">0x…example</span></div></td></tr>
+            <tr><td data-label="Step"><div>station.minerAsk</div></td><td data-label="Intent"><div>GRID_POWER_PRICE_GENERAL</div></td><td data-label="Miner"><div>grid-a</div></td><td data-label="Value"><div>55 USD/MWh</div></td><td data-label="Field status"><div>ok</div></td><td data-label="Test USDC"><div>0.01 test USDC</div></td><td data-label="Signal hash"><div><span class="hash">0x…example</span></div></td><td data-label="Receipt hashes"><div><span class="hash">0x…example</span></div></td></tr>
+            <tr><td data-label="Step"><div>station.minerAsk</div></td><td data-label="Intent"><div>GRID_POWER_PRICE_GENERAL</div></td><td data-label="Miner"><div>grid-b</div></td><td data-label="Value"><div>125 USD/MWh</div></td><td data-label="Field status"><div>ok</div></td><td data-label="Test USDC"><div>0.01 test USDC</div></td><td data-label="Signal hash"><div><span class="hash">0x…example</span></div></td><td data-label="Receipt hashes"><div><span class="hash">0x…example</span></div></td></tr>
+            <tr><td data-label="Step"><div>station.minerAsk</div></td><td data-label="Intent"><div>GRID_POWER_PRICE_GENERAL</div></td><td data-label="Miner"><div>grid-c</div></td><td data-label="Value"><div>58 USD/MWh</div></td><td data-label="Field status"><div>ok</div></td><td data-label="Test USDC"><div>0.01 test USDC</div></td><td data-label="Signal hash"><div><span class="hash">0x…example</span></div></td><td data-label="Receipt hashes"><div><span class="hash">0x…example</span></div></td></tr>
           </tbody>
         </table>
       </div>

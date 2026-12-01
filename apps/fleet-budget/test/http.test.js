@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
+import config from '../api/config.js';
+import { startPage } from '../../test-support/web.js';
+import { fixtureFetch } from '../src/fixture.js';
 import vercel from '../api/run.js';
 import { handleRequest } from '../server.js';
 
@@ -32,6 +35,12 @@ test('HTTP server serves the console and round-trips a completed run, and Vercel
   assert.equal(home.code, 200);
   assert.match(home.body, /Fleet decisions/);
   assert.match(home.body, /Purchase receipts/);
+  assert.match(home.body, /Not run yet/);
+  assert.doesNotMatch(home.body, /Bought|Sample run|fixture-route|0\.05/);
+  const mockup = await request(handleRequest, 'GET', '/mockup.html');
+  assert.match(mockup.body, /STATIC MOCKUP · example values · nothing was bought/);
+  assert.match(mockup.body, /Would buy \(sample\)/);
+  assert.doesNotMatch(mockup.body, /fixture-route|>Bought</);
   const sample = await request(handleRequest, 'GET', '/examples/tight-budget.json');
   assert.deepEqual(JSON.parse(sample.body), example);
 
@@ -39,6 +48,8 @@ test('HTTP server serves the console and round-trips a completed run, and Vercel
   assert.equal(posted.code, 200, posted.body);
   const run = JSON.parse(posted.body);
   assert.equal(run.budget.remainingUsd, 0);
+  assert.equal(run.mode, 'fixture');
+  assert.equal(new Date(run.completedAt).toISOString(), run.completedAt);
   const fetched = await request(handleRequest, 'GET', `/api/runs/${run.runId}`);
   assert.equal(fetched.code, 200);
   assert.deepEqual(JSON.parse(fetched.body), run);
@@ -53,7 +64,104 @@ test('HTTP server serves the console and round-trips a completed run, and Vercel
   assert.equal((await request(vercel, 'GET', '/api/run')).code, 405);
 });
 
+test('HTTP config and run honor the credential-based default, explicit overrides and the cap', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fleet-config-'));
+  const previous = process.env;
+  process.env = { ...previous, FLEET_LEDGER_DIR: directory, BUDGET_PER_RUN_USD: '0.02' };
+  delete process.env.FLEET_MODE;
+  delete process.env.TELEGRAPH_API_KEY;
+  t.after(() => {
+    process.env = previous;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const fakeKey = 'fake-fleet-mode-key';
+  let authorizedCalls = 0;
+  const offline = fixtureFetch(example.scenario);
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    if (init.method === 'POST') {
+      assert.equal(init.headers.Authorization, `Bearer ${fakeKey}`);
+      authorizedCalls++;
+    }
+    return offline(url, init);
+  });
+
+  const assertMode = async (mode) => {
+    for (const handler of [handleRequest, config]) {
+      const response = await request(handler, 'GET', '/api/config');
+      assert.equal(response.code, 200);
+      assert.deepEqual(JSON.parse(response.body), { mode, perRunCapTestUsdc: 0.02 });
+    }
+    const response = await request(handleRequest, 'POST', '/api/run', { parsed: example });
+    assert.equal(response.code, 200, response.body);
+    const run = JSON.parse(response.body);
+    assert.equal(run.mode, mode);
+    assert.equal(run.budget.limitUsd, 0.02);
+    return run;
+  };
+
+  await assertMode('fixture');
+  assert.equal(authorizedCalls, 0);
+  process.env.TELEGRAPH_API_KEY = fakeKey;
+  const testnet = await assertMode('testnet');
+  assert.equal(authorizedCalls, 2);
+  assert.match(testnet.machines[0].router.reason, /\$0\.45 exceeds the 0\.02 test USDC maximum bid/);
+  process.env.FLEET_MODE = 'fixture';
+  await assertMode('fixture');
+  assert.equal(authorizedCalls, 2);
+  delete process.env.TELEGRAPH_API_KEY;
+  process.env.FLEET_MODE = 'testnet';
+  assert.equal((await assertMode('testnet')).receipts.length, 0);
+  assert.equal((await request(handleRequest, 'POST', '/api/config')).code, 405);
+  process.env.FLEET_MODE = 'invalid-mode';
+  assert.equal((await request(handleRequest, 'GET', '/api/config')).code, 500);
+});
+
 test('the server rejects malformed or oversized streamed JSON', async () => {
   assert.equal((await request(handleRequest, 'POST', '/api/run', { raw: '{' })).code, 400);
   assert.equal((await request(handleRequest, 'POST', '/api/run', { raw: 'x'.repeat(17 * 1024) })).code, 400);
+});
+
+test('console discloses mode and effective cap and identifies fixture, live and failed results', async () => {
+  const receiptHashes = ['receipt-hash-one', 'receipt-hash-two'];
+  let result = {
+    runId: 'run-id', mode: 'fixture', scenario: 'guardrails', completedAt: '2026-12-01T03:04:05.000Z',
+    machines: [{ id: 'rover', label: 'Delivery rover', verdict: 'AGREE', action: 'Take route now',
+      explanation: 'Route is within limit.', request: { intent: 'ROUTE_ETA_GENERAL', params: {} },
+      router: { status: 'bought', reason: 'Bid allowed.' }, value: 1140, unit: 's', costUsd: 0.01, quotaUsd: 0.02 }],
+    budget: { spentUsd: 0.01, limitUsd: 0.07, remainingUsd: 0.06 },
+    usefulOutcomes: 1, costPerUsefulOutcomeUsd: 0.01,
+    receipts: [{ step: 'rover.minerAsk', receiptHashes, signalHash: 'signal-hash',
+      intent: 'ROUTE_ETA_GENERAL', minerId: 'route-a', value: 1140, unit: 's', fieldStatus: 'ok', costUsd: 0.01 }],
+  };
+  const { get, event } = await startPage(new URL('../web/app.js', import.meta.url), {
+    '/api/config': { mode: 'fixture', perRunCapTestUsdc: 0.30 },
+    '/examples/guardrails.json': { budgetUsd: 0.07 },
+    '/api/run': () => result,
+  }, (get) => {
+    get('scenario').value = 'guardrails';
+    get('input-panel').hidden = true;
+  });
+
+  assert.equal(get('run-mode').textContent, 'Offline fixture');
+  assert.match(get('spend-notice').textContent, /Up to 0\.07 test USDC per run/);
+  get('run-input').value = '{"budgetUsd":0.021}';
+  await event('run-input', 'input');
+  assert.match(get('spend-notice').textContent, /Up to 0\.021 test USDC per run/);
+  await event('edit-input', 'click');
+  assert.equal(get('edit-input').attributes['aria-expanded'], 'true');
+
+  await event('run-form', 'submit');
+  assert.equal(get('run-result').textContent, 'OFFLINE FIXTURE · nothing was bought');
+  assert.match(get('lanes').textContent, /Would buy \(fixture\)/);
+  assert.match(get('lanes').textContent, /receipt-hash-one/);
+
+  result = { ...result, mode: 'testnet' };
+  await event('run-form', 'submit');
+  assert.equal(get('run-result').textContent, 'Live testnet run · 2 receipts · 2026-12-01 03:04:05 UTC');
+  assert.match(get('lanes').textContent, /Bought/);
+
+  result = { ...result, receipts: [], machines: [] };
+  await event('run-form', 'submit');
+  assert.equal(get('run-result').textContent, 'No purchase completed');
+  assert.equal(get('receipt-table').hidden, true);
 });

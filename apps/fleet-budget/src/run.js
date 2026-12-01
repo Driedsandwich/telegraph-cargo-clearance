@@ -16,7 +16,12 @@ import { resolveWeather } from './weather.js';
 
 const BID_USD = 0.01;
 const usd = (value) => Number(value.toPrecision(15));
-const money = (value) => `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+const amount = (value) => value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+const testUsdc = (value) => `${amount(value)} test USDC`;
+
+export function configuredRunCap() {
+  return Number(process.env.BUDGET_PER_RUN_USD?.trim() || 0.30);
+}
 const budgetReasons = {
   per_call: 'Per-call cap cannot cover the miner bid.',
   per_run: 'Shared run budget cannot cover the miner bid.',
@@ -79,7 +84,7 @@ export async function runFleet(rawInput, {
 } = {}) {
   const input = validateInput(rawInput);
   if (!['fixture', 'testnet'].includes(mode)) throw new Error('FLEET_MODE must be fixture or testnet.');
-  const runCap = Math.min(input.budgetUsd, Number(process.env.BUDGET_PER_RUN_USD?.trim() || 0.30));
+  const runCap = Math.min(input.budgetUsd, configuredRunCap());
   // The fixture token stays inside an in-memory transport. Live credentials come from the environment.
   const telegraph = mode === 'fixture'
     ? new Telegraph({ apiKey: 'fixture1', fetchImpl: fetchImpl ?? fixtureFetch(input.scenario) })
@@ -109,17 +114,17 @@ export async function runFleet(rawInput, {
     }
 
     async function route(request) {
-      const loss = money(request.estimatedLossUsd);
-      const price = money(maxPriceUsd);
+      const loss = `$${amount(request.estimatedLossUsd)}`;
+      const price = testUsdc(maxPriceUsd);
       if (request.estimatedLossUsd <= maxPriceUsd) {
         return stop('refused', 'value', `Estimated loss ${loss} must exceed the ${price} maximum bid.`);
       }
       if (settings.quotaUsd < maxPriceUsd) {
-        return stop('refused', 'quota', `Machine quota ${money(settings.quotaUsd)} cannot cover the ${price} maximum bid.`);
+        return stop('refused', 'quota', `Machine quota ${testUsdc(settings.quotaUsd)} cannot cover the ${price} maximum bid.`);
       }
       if (providerExceededBid) return stop('refused', 'provider_limit', budgetReasons.provider_limit);
       if (usd(spend + maxPriceUsd) > runCap) {
-        return stop('refused', 'per_run', `Shared run budget has ${money(usd(runCap - spend))} left. This check needs ${price}.`);
+        return stop('refused', 'per_run', `Shared run budget has ${testUsdc(usd(runCap - spend))} left. This check needs ${price}.`);
       }
       const allowance = budget.canSpend(BID_USD);
       if (!allowance.allowed) return stop('refused', allowance.reason, budgetReasons[allowance.reason]);
@@ -242,7 +247,7 @@ export async function runFleet(rawInput, {
     for (const [id, session] of sessions) machines.push(await runMachine(id, session));
     const usefulOutcomes = machines.filter(({ useful }) => useful).length;
     result = {
-      runId, network: 'testnet', mode, scenario: input.scenario,
+      runId, network: 'testnet', mode, scenario: input.scenario, completedAt: new Date().toISOString(),
       budget: { requestedUsd: input.budgetUsd, limitUsd: runCap, spentUsd: spend,
         remainingUsd: Math.max(0, usd(runCap - spend)) },
       usefulOutcomes, costPerUsefulOutcomeUsd: usefulOutcomes ? usd(spend / usefulOutcomes) : null,

@@ -7,33 +7,37 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
+  <div class="mockup-banner">STATIC MOCKUP · example values · nothing was bought</div>
   <header class="top"><div class="wrap masthead">
     <strong>Config Buyer</strong><span class="network">Telegraph testnet</span>
   </div></header>
   <main class="wrap">
     <h1>Buy and verify a Node 22 setting</h1>
     <section class="metrics" aria-label="Run summary">
-      <div class="metric"><span>Decision</span><strong class="positive">VERIFIED</strong><small>--trace-warnings</small></div>
-      <div class="metric"><span>Run spend</span><strong>0.018</strong><small>test USDC</small></div>
-      <div class="metric"><span>Cost per verified configuration</span><strong>0.029</strong><small>test USDC · 2 verified / 3 runs</small></div>
+      <div class="metric"><span>Decision</span><strong class="positive">VERIFIED</strong><small>--trace-warnings</small><span class="example-status">EXAMPLE · no spend</span></div>
+      <div class="metric"><span>Spend this run</span><strong>0.018</strong><small>test USDC</small></div>
+      <div class="metric"><span>Cost per verified configuration · all runs</span><strong>0.029</strong><small>test USDC · 2 verified / 3 runs</small></div>
     </section>
     <section class="panel">
       <h2>Task</h2>
       <div class="controls">
         <label>Catalogue task<select><option>Print a warning stack trace</option></select></label>
-        <button type="button">Buy and verify</button>
+        <div class="run-action">
+          <button type="button" aria-describedby="spend-notice">Buy and verify</button>
+          <p class="spend-notice" id="spend-notice">Spends test USDC on Telegraph testnet (no real money). Up to 0.30 test USDC per run.</p>
+        </div>
       </div>
       <p class="question">In Node.js 22, which exact CLI flag prints a stack trace for an ordinary process.emitWarning warning?</p>
       <details><summary>Paste task JSON</summary><label>Custom task<textarea rows="5"></textarea></label></details>
-      <p class="feedback">Run complete. Miners agreed and the local check passed.</p>
+      <p class="feedback">Example result with agreeing miners and a passing local check.</p>
     </section>
     <section class="panel">
-      <div class="section-head"><h2>Purchases</h2><span>2 receipts · AGREE</span></div>
+      <div class="section-head"><h2>Purchases</h2><div class="purchase-meta"><span class="example-status">EXAMPLE · no spend</span><small>2 example receipts · AGREE</small></div></div>
       <div class="table-scroll"><table>
         <thead><tr><th scope="col">Step and intent</th><th scope="col">Miner</th><th scope="col">Value and candidate</th><th scope="col">Field status</th><th scope="col">Test USDC</th><th scope="col">Signal and receipts</th></tr></thead>
         <tbody>
-          <tr><td data-label="Step and intent">minerAsk<small>RESEARCH_QUERY_GENERAL</small></td><td data-label="Miner">104</td><td data-label="Value and candidate"><strong>--trace-warnings</strong><small>Use --trace-warnings for a stack trace.</small></td><td data-label="Field status">answer · ok<small>sources · ok<br>brief · ok</small></td><td data-label="Test USDC">0.009</td><td data-label="Signal and receipts"><span class="hash">0x9ac104</span><small class="hash">0xac0174</small></td></tr>
-          <tr><td data-label="Step and intent">minerAsk<small>RESEARCH_QUERY_GENERAL</small></td><td data-label="Miner">281</td><td data-label="Value and candidate"><strong>--trace-warnings</strong><small>Enable Node warning traces with --trace-warnings.</small></td><td data-label="Field status">answer · ok<small>sources · ok<br>brief · ok</small></td><td data-label="Test USDC">0.009</td><td data-label="Signal and receipts"><span class="hash">0x39a281</span><small class="hash">0xcb221b</small></td></tr>
+          <tr><td data-label="Step and intent"><div>minerAsk<small>RESEARCH_QUERY_GENERAL</small></div></td><td data-label="Miner"><div>104</div></td><td data-label="Value and candidate"><div><strong>--trace-warnings</strong><small>Use --trace-warnings for a stack trace.</small></div></td><td data-label="Field status"><div>answer · ok<small>sources · ok<br>brief · ok</small></div></td><td data-label="Test USDC"><div>0.009 test USDC</div></td><td data-label="Signal and receipts"><div><span class="hash">0x…example</span><small class="hash">0x…example</small></div></td></tr>
+          <tr><td data-label="Step and intent"><div>minerAsk<small>RESEARCH_QUERY_GENERAL</small></div></td><td data-label="Miner"><div>281</div></td><td data-label="Value and candidate"><div><strong>--trace-warnings</strong><small>Enable Node warning traces with --trace-warnings.</small></div></td><td data-label="Field status"><div>answer · ok<small>sources · ok<br>brief · ok</small></div></td><td data-label="Test USDC"><div>0.009 test USDC</div></td><td data-label="Signal and receipts"><div><span class="hash">0x…example</span><small class="hash">0x…example</small></div></td></tr>
         </tbody>
       </table></div>
     </section>

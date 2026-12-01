@@ -1,5 +1,5 @@
 import { InputError } from './input.js';
-import { runFleet } from './run.js';
+import { configuredRunCap, runFleet } from './run.js';
 
 const maxBody = 16 * 1024;
 
@@ -7,6 +7,23 @@ const maxBody = 16 * 1024;
 export function json(res, status, result) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(result));
+}
+
+function serverMode() {
+  return process.env.FLEET_MODE || (process.env.TELEGRAPH_API_KEY ? 'testnet' : 'fixture');
+}
+
+export function getConfig(req, res) {
+  if (req.method !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    return json(res, 405, { error: 'Use GET for this route.' });
+  }
+  const mode = serverMode();
+  const perRunCapTestUsdc = configuredRunCap();
+  if (!['fixture', 'testnet'].includes(mode) || !Number.isFinite(perRunCapTestUsdc) || perRunCapTestUsdc < 0) {
+    return json(res, 500, { error: 'The fleet mode or per-run cap is invalid.' });
+  }
+  return json(res, 200, { mode, perRunCapTestUsdc });
 }
 
 async function bodyOf(req) {
@@ -34,7 +51,7 @@ async function bodyOf(req) {
 }
 
 /** Shared HTTP endpoint for Node and Vercel. */
-export async function postRun(req, res, run = runFleet) {
+export async function postRun(req, res, run = (input) => runFleet(input, { mode: serverMode() })) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return json(res, 405, { error: 'Use POST with a JSON run input.' });

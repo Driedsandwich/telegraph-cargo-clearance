@@ -209,7 +209,7 @@ export async function runCargo(input, { ledgerDir, fetchImpl } = {}) {
     const net = costPerTonTestUsdc === null ? NaN : deskMarginUsdPerTon - costPerTonTestUsdc;
     const usefulOutcomes = checks.filter(({ disposition }) => disposition !== 'HOLD').length;
     result = {
-      network: 'testnet', decision: cause?.disposition ?? 'CLEAR', runId, ticket, checks,
+      network: 'testnet', decision: cause?.disposition ?? 'CLEAR', runId, ticket, checks, completedAt: new Date().toISOString(),
       reason: cause ? `${cause.step} (${cause.target}): ${cause.reason}` : 'All required checks agreed on clearance.',
       economics: {
         deskMarginUsdPerTon, totalCostTestUsdc, costPerTonTestUsdc,

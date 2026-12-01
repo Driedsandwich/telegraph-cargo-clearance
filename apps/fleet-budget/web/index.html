@@ -12,76 +12,55 @@
   <header class="masthead">
     <div class="wrap masthead-inner">
       <a class="brand" href="/">Fleet budget</a>
-      <span class="network">Testnet</span>
     </div>
   </header>
   <main class="wrap">
     <section class="run-header" aria-labelledby="title">
-      <div><h1 id="title">Fleet decisions</h1><p class="muted" id="run-label">Guardrails · Sample run</p></div>
+      <div><h1 id="title">Fleet decisions</h1><p class="muted" id="run-label" hidden></p></div>
       <form class="run-controls" id="run-form">
-        <label class="sr-only" for="scenario">Scenario</label>
-        <select id="scenario"><option value="guardrails">Guardrails</option><option value="balanced">Balanced shift</option><option value="tight-budget">Tight budget</option></select>
-        <button type="submit" id="run-button" disabled>Run fleet</button>
+        <label for="scenario">Scenario
+          <select id="scenario" disabled><option value="guardrails">Guardrails</option><option value="balanced">Balanced shift</option><option value="tight-budget">Tight budget</option></select>
+        </label>
+        <div class="run-action">
+          <div class="run-buttons">
+            <button type="submit" id="run-button" aria-describedby="spend-notice run-mode" disabled>Run fleet</button>
+            <span id="run-mode" class="network" role="status">Checking mode…</span>
+            <button type="button" class="secondary" id="edit-input" aria-controls="input-panel" aria-expanded="false">Edit run input</button>
+          </div>
+          <p class="spend-notice" id="spend-notice" role="status">Loading the spending cap…</p>
+        </div>
       </form>
     </section>
-    <details class="input-panel">
-      <summary>Edit run input</summary>
+    <section class="input-panel" id="input-panel" hidden>
       <p>Use public sites and company names. Request parameters sent to Telegraph are public.</p>
       <label for="run-input">Run input JSON</label>
-      <textarea id="run-input" rows="10" spellcheck="false"></textarea>
-    </details>
+      <textarea id="run-input" rows="10" spellcheck="false" disabled></textarea>
+    </section>
     <p id="status" role="status" class="status"></p>
-    <section class="budget" aria-labelledby="budget-title">
-      <div class="budget-main">
-        <h2 id="budget-title">Shared run budget</h2>
-        <p class="metric" id="budget-amount">$0.05 <span class="metric-context">/ $0.07 test USDC</span></p>
-        <progress id="budget-progress" aria-label="Shared budget spent" value="0.05" max="0.07"></progress>
-        <p class="budget-detail" id="budget-detail">$0.02 remaining</p>
+    <section class="budget" aria-labelledby="run-result">
+      <h2 class="result-status" id="run-result" role="status">Not run yet</h2>
+      <p class="budget-detail" id="budget-empty">Press Run fleet to see the spending breakdown and machine decisions.</p>
+      <div class="budget-main" id="budget-main" hidden>
+        <h3 id="budget-title">Shared run budget</h3>
+        <p class="metric" id="budget-amount"></p>
+        <progress id="budget-progress" aria-label="Shared budget spent"></progress>
+        <p class="budget-detail" id="budget-detail"></p>
       </div>
-      <div class="budget-stat"><h3>Useful outcomes</h3><p class="metric" id="useful">1 <span class="metric-context">/ 3 machines</span></p></div>
-      <div class="budget-stat"><h3>Cost per useful outcome</h3><p class="metric" id="cost-per-outcome">$0.05 <span class="metric-context">test USDC</span></p></div>
+      <div class="budget-stat" hidden><h3>Useful outcomes</h3><p class="metric" id="useful"></p></div>
+      <div class="budget-stat" hidden><h3>Cost per useful outcome</h3><p class="metric" id="cost-per-outcome"></p></div>
     </section>
     <section aria-labelledby="machines-title">
       <h2 class="section-title" id="machines-title">Machine lanes</h2>
-      <div class="lanes" id="lanes">
-        <article class="lane">
-          <header class="lane-header"><h3>Delivery rover</h3><span class="badge good">AGREE</span></header>
-          <p class="action">Take route now</p>
-          <p class="explanation">Route duration 1,110 s is within the 1,800 s limit.</p>
-          <dl><div><dt>Request</dt><dd>ROUTE_ETA_GENERAL <small>Port of Seattle Terminal 18 → Seattle Convention Center</small></dd></div>
-          <div><dt>Router</dt><dd><strong>Bought</strong><small>$0.40 estimated loss exceeds the $0.02 maximum bid.</small></dd></div>
-          <div><dt>Value</dt><dd>1,110 s</dd></div><div><dt>Cost / quota</dt><dd class="lane-cost">$0.02 / $0.02</dd></div></dl>
-        </article>
-        <article class="lane">
-          <header class="lane-header"><h3>Solar charging station</h3><span class="badge hold">DISAGREE</span></header>
-          <p class="action">Wait to charge</p>
-          <p class="explanation">Grid price readings disagree across the selected miners.</p>
-          <dl><div><dt>Request</dt><dd>GRID_POWER_PRICE_GENERAL <small>PJM WESTERN HUB · 2026-07-15T17:00:00Z</small></dd></div>
-          <div><dt>Router</dt><dd><strong>Bought</strong><small>$0.35 estimated loss exceeds the $0.03 maximum bid.</small></dd></div>
-          <div><dt>Value</dt><dd>58 USD/MWh median</dd></div><div><dt>Cost / quota</dt><dd class="lane-cost">$0.03 / $0.03</dd></div></dl>
-        </article>
-        <article class="lane">
-          <header class="lane-header"><h3>Inspection drone</h3><span class="badge neutral">UNKNOWN</span></header>
-          <p class="action">Keep drone grounded</p>
-          <p class="explanation">Temperature check was refused on value.</p>
-          <dl><div><dt>Request</dt><dd>WEATHER_CHECK_TEMPERATURE <small>Tacoma Narrows Airport, WA</small></dd></div>
-          <div><dt>Router</dt><dd><strong>Refused</strong><small>$0.01 estimated loss must exceed the $0.02 maximum bid.</small></dd></div>
-          <div><dt>Value</dt><dd>Unavailable</dd></div><div><dt>Cost / quota</dt><dd class="lane-cost">$0.00 / $0.02</dd></div></dl>
-        </article>
-      </div>
+      <p class="muted" id="lanes-empty">Requests and decisions appear here after a run.</p>
+      <div class="lanes" id="lanes"></div>
     </section>
     <section class="receipts" aria-labelledby="receipts-title">
-      <div class="receipts-heading"><h2 class="section-title" id="receipts-title">Purchase receipts</h2><span class="muted" id="receipt-count">5 purchases</span></div>
-      <div class="table-scroll" role="region" aria-label="Purchase receipts table" tabindex="0">
+      <div class="receipts-heading"><h2 class="section-title" id="receipts-title">Purchase receipts</h2><span class="muted" id="receipt-count"></span></div>
+      <p class="muted" id="receipts-empty">Per-miner receipt details appear here after a run.</p>
+      <div class="table-scroll" id="receipt-table" role="region" aria-label="Purchase receipts table" tabindex="0" hidden>
         <table>
           <thead><tr><th scope="col">Step</th><th scope="col">Intent</th><th scope="col">Miner</th><th scope="col">Value</th><th scope="col">Field status</th><th scope="col">Test USDC</th><th scope="col">Signal hash</th><th scope="col">Receipt hashes</th></tr></thead>
-          <tbody id="receipt-rows">
-            <tr><td>rover.minerAsk</td><td>ROUTE_ETA_GENERAL</td><td>route-a</td><td>1080 s</td><td>ok</td><td>$0.01</td><td><a class="hash" href="https://devnode.telegraphprotocol.com/engine/v1/signal/fixture-route-a">fixture-route-a</a></td><td class="hash">receipt-route-a</td></tr>
-            <tr><td>rover.minerAsk</td><td>ROUTE_ETA_GENERAL</td><td>route-b</td><td>1140 s</td><td>ok</td><td>$0.01</td><td><a class="hash" href="https://devnode.telegraphprotocol.com/engine/v1/signal/fixture-route-b">fixture-route-b</a></td><td class="hash">receipt-route-b</td></tr>
-            <tr><td>station.minerAsk</td><td>GRID_POWER_PRICE_GENERAL</td><td>grid-a</td><td>55 USD/MWh</td><td>ok</td><td>$0.01</td><td><a class="hash" href="https://devnode.telegraphprotocol.com/engine/v1/signal/fixture-grid-a">fixture-grid-a</a></td><td class="hash">receipt-grid-a</td></tr>
-            <tr><td>station.minerAsk</td><td>GRID_POWER_PRICE_GENERAL</td><td>grid-b</td><td>125 USD/MWh</td><td>ok</td><td>$0.01</td><td><a class="hash" href="https://devnode.telegraphprotocol.com/engine/v1/signal/fixture-grid-b">fixture-grid-b</a></td><td class="hash">receipt-grid-b</td></tr>
-            <tr><td>station.minerAsk</td><td>GRID_POWER_PRICE_GENERAL</td><td>grid-c</td><td>58 USD/MWh</td><td>ok</td><td>$0.01</td><td><a class="hash" href="https://devnode.telegraphprotocol.com/engine/v1/signal/fixture-grid-c">fixture-grid-c</a></td><td class="hash">receipt-grid-c</td></tr>
-          </tbody>
+          <tbody id="receipt-rows"></tbody>
         </table>
       </div>
     </section>

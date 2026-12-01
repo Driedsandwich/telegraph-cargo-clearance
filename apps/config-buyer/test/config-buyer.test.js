@@ -6,6 +6,8 @@ import { Readable } from 'node:stream';
 import { after, before, test } from 'node:test';
 import { Ledger } from '../../../packages/core/src/ledger.js';
 import { Telegraph } from '../../../packages/core/src/telegraph.js';
+import { startPage } from '../../test-support/web.js';
+import serverlessConfig from '../api/config.js';
 import vercel from '../api/run.js';
 import { createAppServer } from '../server.js';
 import { mapAnswer } from '../src/mapping.js';
@@ -295,17 +297,52 @@ test('local HTTP routes serve the app, catalogue and persisted runs', async (t) 
   const page = await callEndpoint(listener, 'GET', '/');
   assert.equal(page.status, 200);
   assert.match(page.body, /Telegraph testnet/);
+  assert.match(page.body, /Not run yet/);
+  assert.match(page.body, /Results appear after a run\./);
   const catalogue = await callEndpoint(listener, 'GET', '/api/tasks');
   assert.equal(catalogue.body.tasks.length, 5);
   const post = await callEndpoint(listener, 'POST', '/api/run', warning);
   assert.equal(post.status, 200);
   assert.equal(post.body.decision, 'VERIFIED');
+  assert.equal(new Date(post.body.completedAt).toISOString(), post.body.completedAt);
   const lookup = await callEndpoint(listener, 'GET', `/api/runs/${post.body.runId}`);
   assert.deepEqual(lookup, post);
   const history = await callEndpoint(listener, 'GET', '/api/runs');
   assert.equal(history.body.leaderboard.verifiedCount, 1);
   assert.equal((await callEndpoint(listener, 'GET', '/api/runs/bad')).status, 404);
   assert.equal((await callEndpoint(listener, 'POST', '/api/run', { taskId: 'bad' })).status, 400);
+});
+
+test('config reports the cap without credentials and the mockup labels its example values', async (t) => {
+  const route = createAppServer({ budgetCaps: { perRunUsd: 0 } }).listeners('request')[0];
+  const config = await callEndpoint(route, 'GET', '/api/config');
+  assert.deepEqual(config, { status: 200, body: { perRunCapTestUsdc: 0 } });
+
+  t.mock.method(globalThis, 'fetch', () => assert.fail('Config must not call Telegraph.'));
+  const previous = process.env.BUDGET_PER_RUN_USD;
+  process.env.BUDGET_PER_RUN_USD = '0.1234';
+  t.after(() => {
+    if (previous === undefined) delete process.env.BUDGET_PER_RUN_USD;
+    else process.env.BUDGET_PER_RUN_USD = previous;
+  });
+  assert.deepEqual(await callEndpoint(serverlessConfig, 'GET', '/api/config'),
+    { status: 200, body: { perRunCapTestUsdc: 0.1234 } });
+  assert.equal((await callEndpoint(serverlessConfig, 'POST', '/api/config')).status, 405);
+
+  const mockup = await callEndpoint(route, 'GET', '/mockup.html');
+  assert.match(mockup.body, /STATIC MOCKUP · example values · nothing was bought/);
+  assert.match(mockup.body, /0x…example/);
+  assert.doesNotMatch(mockup.body, /0x[\da-f]/i);
+});
+
+test('a saved run created before the timestamp field uses its ledger close time', async (t) => {
+  const { root } = await workspace(t);
+  const runId = '12345678-1234-1234-1234-123456789012';
+  const ledger = new Ledger(root);
+  ledger.start(runId, { task: resolveTask(warning) });
+  ledger.close({ runId, decision: 'HOLD', purchases: [] });
+  const lines = (await readFile(join(root, 'runs', `${runId}.jsonl`), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(getRun(root, runId).completedAt, lines.at(-1).at);
 });
 
 test('Vercel uses the same POST JSON contract with a parsed request body', async (t) => {
@@ -321,4 +358,31 @@ test('Vercel uses the same POST JSON contract with a parsed request body', async
   assert.equal(response.status, 200);
   assert.equal(response.body.verifiedCandidate, traces[0]);
   assert.equal((await callEndpoint(vercel, 'GET', '/api/run', undefined, true)).status, 405);
+});
+
+test('verify page renders flags intact and distinguishes live, recorded and unsuccessful runs', async (t) => {
+  const options = await workspace(t);
+  let result = await run(warning, { ...options, ...fake([traces[0], traces[0]]) });
+  const script = new URL('../web/app.js', import.meta.url);
+  const routes = {
+    '/api/config': { perRunCapTestUsdc: 0.30 },
+    '/api/tasks': { tasks: listTasks() },
+    '/api/runs': dashboard(options.root),
+    '/api/run': () => result,
+    '/api/runs/saved': result,
+  };
+  const { get, event } = await startPage(script, routes, (get) => { get('task').value = 'heap-limit'; });
+  assert.match(get('spend-notice').textContent, /Up to 0\.30 test USDC per run/);
+  assert.ok(get('question').children.some((child) =>
+    child.tagName === 'code' && child.textContent === '--max-old-space-size=128'));
+  await event('run-form', 'submit');
+  assert.match(get('purchase-summary').textContent, /^Live testnet run · 2 receipts · .* UTC/);
+
+  const saved = await startPage(script, routes, (get, location) => { location.search = '?run=saved'; });
+  assert.match(saved.get('purchase-summary').textContent, /^Recorded run · .* UTC/);
+
+  result = { ...result, purchases: [] };
+  await event('run-form', 'submit');
+  assert.equal(get('purchase-summary').textContent, 'No purchase completed');
+  assert.equal(get('purchase-table').hidden, true);
 });

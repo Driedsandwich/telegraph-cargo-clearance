@@ -4,10 +4,10 @@ const input = byId('run-input');
 const button = byId('run-button');
 const status = byId('status');
 const formatNumber = new Intl.NumberFormat('en-US', { maximumFractionDigits: 6 });
-const formatMoney = new Intl.NumberFormat('en-US', {
-  style: 'currency', currency: 'USD', maximumFractionDigits: 6,
-});
-const money = (value) => formatMoney.format(value);
+const formatTestAmount = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+const testUsdc = (value) => `${formatTestAmount.format(value)} test USDC`;
+const editInput = byId('edit-input');
+let runCap;
 const valueWithUnit = (value, unit) => value === null ? 'Unavailable' : `${formatNumber.format(value)} ${unit}`;
 const names = { balanced: 'Balanced shift', 'tight-budget': 'Tight budget', guardrails: 'Guardrails' };
 
@@ -36,7 +36,7 @@ function detail(list, name, value, description, className) {
   list.append(row);
 }
 
-function lane(machine) {
+function lane(machine, receipts, fixture) {
   const card = element('article', undefined, 'lane');
   const header = element('header', undefined, 'lane-header');
   const color = { AGREE: 'good', DISAGREE: 'hold', UNKNOWN: 'neutral' }[machine.verdict];
@@ -44,55 +44,115 @@ function lane(machine) {
   const data = element('dl');
   const query = Object.values(machine.request.params).join(machine.id === 'rover' ? ' → ' : ' · ');
   detail(data, 'Request', machine.request.intent, `${machine.request.decision} ${query}`);
-  const routerLabel = { bought: 'Bought', refused: 'Refused', failed: 'Failed' }[machine.router.status];
+  const routerLabel = { bought: fixture ? 'Would buy (fixture)' : 'Bought', refused: 'Refused', failed: 'Failed' }[machine.router.status];
   detail(data, 'Router', element('strong', routerLabel), machine.router.reason);
   const median = machine.value !== null && machine.verdict !== 'AGREE' ? ' median' : '';
   detail(data, 'Value', `${valueWithUnit(machine.value, machine.unit)}${median}`);
-  detail(data, 'Cost / quota', `${money(machine.costUsd)} / ${money(machine.quotaUsd)}`, null, 'lane-cost');
+  detail(data, 'Cost / quota', `${testUsdc(machine.costUsd)} / ${testUsdc(machine.quotaUsd)}`, null, 'lane-cost');
+  const hashes = receipts.filter((row) => row.step === `${machine.id}.minerAsk`).flatMap((row) => row.receiptHashes);
+  const identifiers = element('span');
+  identifiers.append(...hashes.map((hash) => element('code', hash, 'hash')));
+  detail(data, fixture ? 'Fixture receipts' : 'Receipts', hashes.length ? identifiers : 'Unavailable');
   card.append(header, element('p', machine.action, 'action'), element('p', machine.explanation, 'explanation'), data);
   return card;
 }
 
-function receipt(row) {
+function receipt(row, fixture) {
   const tr = element('tr');
-  for (const value of [row.step, row.intent, row.minerId, valueWithUnit(row.value, row.unit), row.fieldStatus, money(row.costUsd)]) {
-    tr.append(element('td', value));
-  }
-  const signal = element('td');
+  const cells = [
+    ['Step', row.step], ['Intent', row.intent], ['Miner', row.minerId],
+    ['Value', valueWithUnit(row.value, row.unit)], ['Field status', row.fieldStatus],
+    ['Test USDC', testUsdc(row.costUsd)],
+  ];
+  let signal = 'Unavailable';
   if (row.signalHash) {
-    const link = element('a', row.signalHash, 'hash');
-    link.href = `https://devnode.telegraphprotocol.com/engine/v1/signal/${encodeURIComponent(row.signalHash)}`;
-    signal.append(link);
-  } else {
-    signal.textContent = 'Unavailable';
+    signal = element(fixture ? 'span' : 'a', row.signalHash, 'hash');
+    if (!fixture) signal.href = `https://devnode.telegraphprotocol.com/engine/v1/signal/${encodeURIComponent(row.signalHash)}`;
   }
-  const hashes = element('td', row.receiptHashes.length ? undefined : 'Unavailable');
-  hashes.append(...row.receiptHashes.map((hash) => element('span', hash, 'hash')));
-  tr.append(signal, hashes);
+  cells.push(['Signal hash', signal], ['Receipt hashes', ...(
+    row.receiptHashes.length ? row.receiptHashes.map((hash) => element('span', hash, 'hash')) : ['Unavailable']
+  )]);
+  for (const [label, ...items] of cells) {
+    const td = element('td');
+    td.dataset.label = label;
+    const content = element('div');
+    content.append(...items);
+    td.append(content);
+    tr.append(td);
+  }
   return tr;
 }
 
 function render(run) {
-  const { budget, usefulOutcomes, costPerUsefulOutcomeUsd } = run;
+  const { budget, usefulOutcomes, costPerUsefulOutcomeUsd, receipts } = run;
+  const fixture = run.mode === 'fixture';
+  const label = byId('run-label');
   const link = element('a', 'Run JSON');
   link.href = `/api/runs/${encodeURIComponent(run.runId)}`;
-  const mode = run.mode === 'fixture' ? 'Offline fixture' : 'Testnet';
-  byId('run-label').replaceChildren(`${names[run.scenario]} · ${mode} · `, link);
-  metric('budget-amount', money(budget.spentUsd), `/ ${money(budget.limitUsd)} test USDC`);
+  label.replaceChildren(`${names[run.scenario]} · `, link);
+  label.hidden = false;
+
+  const result = byId('run-result');
+  const receiptCount = receipts.reduce((count, row) => count + row.receiptHashes.length, 0);
+  if (fixture) {
+    result.dataset.state = 'fixture';
+    result.textContent = 'OFFLINE FIXTURE · nothing was bought';
+  } else if (run.mode === 'testnet' && receipts.length) {
+    result.dataset.state = 'live';
+    const time = run.completedAt.replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC');
+    result.textContent = `Live testnet run · ${receiptCount} receipts · ${time}`;
+  } else {
+    result.dataset.state = 'no-purchase';
+    result.textContent = 'No purchase completed';
+  }
+
+  byId('budget-empty').hidden = true;
+  for (const card of document.querySelectorAll('.budget-main, .budget-stat')) card.hidden = false;
+  metric('budget-amount', formatTestAmount.format(budget.spentUsd), `test USDC / ${testUsdc(budget.limitUsd)}`);
   metric('useful', String(usefulOutcomes), `/ ${run.machines.length} machines`);
-  metric('cost-per-outcome', costPerUsefulOutcomeUsd === null ? '—' : money(costPerUsefulOutcomeUsd),
+  metric('cost-per-outcome', costPerUsefulOutcomeUsd === null ? '—' : formatTestAmount.format(costPerUsefulOutcomeUsd),
     costPerUsefulOutcomeUsd === null ? 'No useful outcomes' : 'test USDC');
   const progress = byId('budget-progress');
   progress.max = budget.limitUsd || 1;
   progress.value = Math.min(budget.spentUsd, budget.limitUsd);
-  byId('budget-detail').textContent = `${money(budget.remainingUsd)} remaining`;
-  byId('lanes').replaceChildren(...run.machines.map(lane));
-  byId('receipt-count').textContent = `${run.receipts.length} ${run.receipts.length === 1 ? 'purchase' : 'purchases'}`;
-  const empty = element('td', 'No purchases in this run.');
-  empty.colSpan = 8;
-  const emptyRow = element('tr');
-  emptyRow.append(empty);
-  byId('receipt-rows').replaceChildren(...(run.receipts.length ? run.receipts.map(receipt) : [emptyRow]));
+  byId('budget-detail').textContent = `${testUsdc(budget.remainingUsd)} remaining`;
+
+  byId('lanes-empty').hidden = true;
+  byId('lanes').replaceChildren(...run.machines.map((machine) => lane(machine, receipts, fixture)));
+  byId('receipts-title').textContent = fixture ? 'Fixture receipts' : 'Purchase receipts';
+  byId('receipt-count').textContent = receipts.length ? `${receiptCount} ${fixture ? 'fixture ' : ''}receipts` : '';
+  byId('receipt-table').hidden = !receipts.length;
+  const empty = byId('receipts-empty');
+  empty.hidden = receipts.length > 0;
+  empty.textContent = fixture ? 'No simulated receipts for this run.' : 'No paid answers or receipts for this run.';
+  byId('receipt-rows').replaceChildren(...receipts.map((row) => receipt(row, fixture)));
+}
+
+function setEditor(open) {
+  byId('input-panel').hidden = !open;
+  editInput.setAttribute('aria-expanded', String(open));
+}
+
+function updateCap() {
+  if (runCap === undefined) return;
+  let cap = runCap;
+  try {
+    const budget = JSON.parse(input.value)?.budgetUsd;
+    if (Number.isFinite(budget) && budget >= 0) cap = Math.min(cap, budget);
+  } catch {
+    // The configured ceiling is still available while the input is being edited.
+  }
+  const amount = Number(cap.toFixed(2)) === cap ? cap.toFixed(2) : String(cap);
+  byId('spend-notice').textContent = `Spends test USDC on Telegraph testnet (no real money). Up to ${amount} test USDC per run.`;
+}
+
+async function loadConfig() {
+  const response = await fetch('/api/config');
+  if (!response.ok) throw new Error();
+  const { mode, perRunCapTestUsdc } = await response.json();
+  if (!['fixture', 'testnet'].includes(mode) || !Number.isFinite(perRunCapTestUsdc)) throw new Error();
+  runCap = perRunCapTestUsdc;
+  byId('run-mode').textContent = mode === 'fixture' ? 'Offline fixture' : 'Live testnet';
 }
 
 async function loadScenario() {
@@ -106,10 +166,11 @@ async function loadScenario() {
     input.value = JSON.stringify(await response.json(), null, 2);
   } catch {
     input.value = '';
-    input.closest('details').open = true;
+    setEditor(true);
     setStatus('The scenario could not be loaded. Paste a run input to continue.', true);
   } finally {
-    button.disabled = false;
+    updateCap();
+    button.disabled = runCap === undefined;
     scenario.disabled = false;
     input.disabled = false;
   }
@@ -122,7 +183,7 @@ byId('run-form').addEventListener('submit', async (event) => {
   try {
     data = JSON.parse(input.value);
   } catch {
-    input.closest('details').open = true;
+    setEditor(true);
     input.focus();
     setStatus('Run input must be valid JSON.', true);
     return;
@@ -137,12 +198,13 @@ byId('run-form').addEventListener('submit', async (event) => {
     });
     const result = await response.json();
     if (!response.ok) {
-      input.closest('details').open = true;
+      setEditor(true);
       setStatus(result.error || 'The fleet run failed.', true);
       return;
     }
     render(result);
-    setStatus('Run complete.');
+    setEditor(false);
+    setStatus();
   } catch {
     setStatus('The console could not read the run response.', true);
   } finally {
@@ -152,5 +214,11 @@ byId('run-form').addEventListener('submit', async (event) => {
   }
 });
 
+editInput.addEventListener('click', () => setEditor(byId('input-panel').hidden));
+input.addEventListener('input', updateCap);
 scenario.addEventListener('change', loadScenario);
-loadScenario();
+
+loadConfig().catch(() => {
+  byId('run-mode').textContent = 'Mode unavailable';
+  byId('spend-notice').textContent = 'Run settings could not be loaded. Reload to try again.';
+}).then(loadScenario);

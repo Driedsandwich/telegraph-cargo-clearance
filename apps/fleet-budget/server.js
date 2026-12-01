@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { json, postRun } from './src/http.js';
+import { getConfig, json, postRun } from './src/http.js';
 import { readRun } from './src/run.js';
 
 const assets = {
@@ -19,6 +19,7 @@ const assets = {
 /** @param {import('node:http').IncomingMessage} req @param {import('node:http').ServerResponse} res */
 export async function handleRequest(req, res) {
   const path = req.url.split('?')[0];
+  if (path === '/api/config') return getConfig(req, res);
   if (path === '/api/run') return postRun(req, res);
   if (req.method === 'GET' && path.startsWith('/api/runs/')) {
     try {

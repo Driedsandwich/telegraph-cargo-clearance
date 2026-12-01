@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { handleConfig } from './api/config.js';
 import { handleRun, sendError, sendJson } from './src/http.js';
 import { dashboard, dataDir, getRun } from './src/storage.js';
 import { listTasks } from './src/tasks.js';
@@ -19,6 +20,7 @@ export function createAppServer(options = {}) {
   return createServer(async (req, res) => {
     try {
       const { pathname } = new URL(req.url, 'http://localhost');
+      if (pathname === '/api/config') return handleConfig(req, res, options.budgetCaps);
       if (pathname === '/api/run') return await handleRun(req, res, options);
       if (req.method !== 'GET') {
         res.setHeader('Allow', 'GET');

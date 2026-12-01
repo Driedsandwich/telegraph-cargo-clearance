@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Ledger } from '../../../packages/core/src/ledger.js';
 import { Telegraph } from '../../../packages/core/src/telegraph.js';
+import { startPage } from '../../test-support/web.js';
+import serverlessConfig from '../api/config.js';
 import serverlessRun from '../api/run.js';
 import { createCargoServer } from '../server.js';
 import { handleRun } from '../src/http.js';
@@ -272,6 +274,7 @@ test('HTTP POST and GET return a matching saved run with no API key in JSON or t
   assert.equal(post.headers['Cache-Control'], 'no-store');
   const result = JSON.parse(post.text);
   assert.equal(result.decision, 'HOLD');
+  assert.equal(new Date(result.completedAt).toISOString(), result.completedAt);
   assert.equal(result.checks[0].evidence[0].matches, 'Echoed [REDACTED]');
   const get = await request(route, { url: `/api/runs/${result.runId}`, method: 'GET' });
   assert.equal(get.status, 200);
@@ -282,7 +285,27 @@ test('HTTP POST and GET return a matching saved run with no API key in JSON or t
   const asset = await request(route, { url: '/', method: 'GET' });
   assert.equal(asset.status, 200);
   assert.match(asset.text, /Telegraph testnet/);
+  assert.match(asset.text, /Not run yet/);
+  assert.match(asset.text, /Preset ticket/);
   assert.equal(asset.text.includes(key), false);
+});
+
+test('config exposes only the configured cap and the mockup uses example placeholders', async (t) => {
+  setEnv(t, 'TELEGRAPH_API_KEY', key);
+  setEnv(t, 'BUDGET_PER_RUN_USD', ' 0.12645 ');
+  const route = createCargoServer().listeners('request')[0];
+  for (const listener of [route, serverlessConfig]) {
+    const config = await request(listener, { url: '/api/config', method: 'GET' });
+    assert.equal(config.status, 200);
+    assert.deepEqual(JSON.parse(config.text), { perRunCapTestUsdc: 0.12645 });
+    assert.equal((await request(listener, { url: '/api/config' })).status, 405);
+  }
+  process.env.BUDGET_PER_RUN_USD = 'invalid';
+  assert.equal((await request(route, { url: '/api/config', method: 'GET' })).status, 500);
+  const mockup = await request(route, { url: '/mockup.html', method: 'GET' });
+  assert.match(mockup.text, /STATIC MOCKUP · example values · nothing was bought/);
+  assert.match(mockup.text, /0x…example/);
+  assert.doesNotMatch(mockup.text, /0x[\da-f]/i);
 });
 
 test('shared HTTP handling accepts a parsed serverless body and safely refuses invalid input', async (t) => {
@@ -325,4 +348,25 @@ test('an unsupported corridor value remains a paid but unusable answer', async (
   assert.equal(result.checks[1].evidence[0].purchased, true);
   assert.deepEqual(result.checks[1].evidence[0].receiptHashes, []);
   assert.equal(result.economics.totalCostTestUsdc, 0.05);
+});
+
+test('desk discloses its cap and shows live receipts or a failed-purchase status', async (t) => {
+  const { run } = harness(t, ({ index }) => index === 1 ? new Response('', { status: 402 }) : undefined);
+  let result = await run();
+  const { get, event } = await startPage(new URL('../web/app.js', import.meta.url), {
+    '/api/config': { perRunCapTestUsdc: 0.125 },
+    '/api/run': () => result,
+  }, (get, location, make) => {
+    get('evidence').tBodies = [make('tbody')];
+  });
+  assert.match(get('spend-notice').textContent, /Up to 0\.125 test USDC per run/);
+
+  await event('ticket-form', 'submit');
+  assert.match(get('run-status').textContent, /^Live testnet run · 4 receipts · .* UTC$/);
+  assert.match(get('run-reference').textContent, /Run [a-f0-9-]+/);
+  assert.match(get('evidence').tBodies[0].textContent, /0\.010000 test USDC/);
+
+  result = { ...result, checks: [] };
+  await event('ticket-form', 'submit');
+  assert.equal(get('run-status').textContent, 'No purchase completed');
 });

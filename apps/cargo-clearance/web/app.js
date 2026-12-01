@@ -26,7 +26,7 @@ const metrics = {
 };
 const evidence = get('evidence');
 const checkList = get('checks');
-const button = form.querySelector('button');
+const button = get('run-button');
 
 /** @param {number | null | undefined} value @param {number} digits */
 function fixed(value, digits) {
@@ -43,7 +43,9 @@ function element(tag, text, className) {
 function cell(row, label, content, className) {
   const td = element('td', undefined, className);
   td.dataset.label = label;
-  td.append(...content);
+  const body = element('div');
+  body.append(...content);
+  td.append(body);
   row.append(td);
 }
 
@@ -55,7 +57,7 @@ function evidenceRow(item) {
   if (!item.purchased) answer.push(element('small', item.budgetReason ?? 'No purchase'));
   if (item.matches !== null) answer.push(element('small', item.matches, 'matches'));
   cell(row, 'Answer / status', answer);
-  cell(row, 'Test USDC', [fixed(item.costTestUsdc, 6)], 'number');
+  cell(row, 'Test USDC', [`${fixed(item.costTestUsdc, 6)} test USDC`], 'number');
 
   const hashes = [];
   if (item.signalUrl) {
@@ -90,10 +92,8 @@ function render(result) {
   const decision = get('decision');
   decision.textContent = result.decision;
   decision.dataset.state = result.decision;
+  decision.classList.toggle('is-empty', !result.runId);
   get('reason').textContent = result.reason;
-  const reference = get('run-reference');
-  reference.hidden = !result.runId;
-  reference.textContent = result.runId ? `Run ${result.runId}` : '';
 
   for (const [id, [name, digits]] of Object.entries(metrics)) {
     get(id).textContent = fixed(result.economics?.[name], digits);
@@ -106,6 +106,14 @@ function render(result) {
   const rows = checks.flatMap((check) => check.evidence);
   const bought = rows.filter((row) => row.purchased).length;
   const skipped = rows.length - bought;
+  const status = get('run-status');
+  const receiptCount = rows.reduce((count, row) => count + row.receiptHashes.length, 0);
+  get('result-meta').hidden = !result.runId;
+  get('run-reference').textContent = result.runId ? `Run ${result.runId}` : '';
+  status.dataset.state = bought ? 'live' : 'no-purchase';
+  status.textContent = !result.runId ? '' : bought
+    ? `Live testnet run · ${receiptCount} receipts · ${result.completedAt.replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC')}`
+    : 'No purchase completed';
   get('evidence-note').textContent = checks.length
     ? `${bought} ${bought === 1 ? 'purchase' : 'purchases'}${skipped ? ` · ${skipped} attempts without purchase` : ''}`
     : 'No miner evidence for this ticket.';
@@ -153,3 +161,21 @@ form.addEventListener('submit', async (event) => {
     button.textContent = 'Run checks';
   }
 });
+
+async function loadConfig() {
+  const notice = get('spend-notice');
+  try {
+    const response = await fetch('/api/config');
+    if (!response.ok) throw new Error();
+    const { perRunCapTestUsdc } = await response.json();
+    if (!Number.isFinite(perRunCapTestUsdc)) throw new Error();
+    const cap = Number(perRunCapTestUsdc.toFixed(2)) === perRunCapTestUsdc
+      ? perRunCapTestUsdc.toFixed(2) : String(perRunCapTestUsdc);
+    notice.textContent = `Spends test USDC on Telegraph testnet (no real money). Up to ${cap} test USDC per run.`;
+    button.disabled = false;
+  } catch {
+    notice.textContent = 'The testnet spending cap could not be loaded. Reload to try again.';
+  }
+}
+
+loadConfig();

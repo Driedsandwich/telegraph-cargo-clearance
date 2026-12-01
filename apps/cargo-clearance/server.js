@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
+import config from './api/config.js';
 import { handleRun, sendJson } from './src/http.js';
 import { readRun } from './src/run.js';
 
@@ -17,6 +18,7 @@ export function createCargoServer(options = {}) {
   return createServer(async (req, res) => {
     try {
       const path = new URL(req.url, 'http://localhost').pathname;
+      if (path === '/api/config') return config(req, res);
       if (path === '/api/run') {
         await handleRun(req, res, options);
         return;

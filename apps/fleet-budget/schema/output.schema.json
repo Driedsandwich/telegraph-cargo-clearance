@@ -18,6 +18,7 @@
       "required": ["runId", "network", "mode", "scenario", "budget", "usefulOutcomes", "costPerUsefulOutcomeUsd", "machines", "receipts"],
       "properties": {
         "runId": { "type": "string", "format": "uuid" },
+        "completedAt": { "type": "string", "format": "date-time" },
         "network": { "const": "testnet" },
         "mode": { "enum": ["fixture", "testnet"] },
         "scenario": { "enum": ["balanced", "tight-budget", "guardrails"] },

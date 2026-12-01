@@ -106,6 +106,7 @@ export function dashboard(root) {
 /** @param {string} root @param {string} id */
 export function getRun(root, id) {
   const records = readRecords(root, id);
-  const result = records.findLast(({ step }) => step === 'close')?.summary;
-  return result ? { ...result, ...dashboard(root) } : null;
+  const close = records.findLast(({ step }) => step === 'close');
+  if (!close?.summary) return null;
+  return { completedAt: close.at, ...close.summary, ...dashboard(root) };
 }

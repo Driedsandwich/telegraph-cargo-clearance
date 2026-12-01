@@ -67,6 +67,7 @@ export async function run(input, { root = dataDir(), fetchImpl, verifierOptions,
       await buyAndVerify({ task, result, telegraph, ledger, budget, params, runId, verifierOptions, hideKey });
     }
   } finally {
+    result.completedAt = new Date().toISOString();
     ledger.close(result);
   }
   return { ...result, ...dashboard(root) };

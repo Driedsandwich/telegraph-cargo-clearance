@@ -14,16 +14,19 @@
   <main class="wrap">
     <h1>Buy and verify a Node 22 setting</h1>
     <section class="metrics" aria-label="Run summary" aria-live="polite">
-      <div class="metric"><span>Decision</span><strong id="decision">Ready</strong><small id="decision-detail">Choose a task</small></div>
-      <div class="metric"><span>Run spend</span><strong id="spend">—</strong><small>test USDC</small></div>
-      <div class="metric"><span>Cost per verified configuration</span><strong id="ratio">—</strong><small id="ratio-detail">test USDC</small></div>
+      <div class="metric"><span>Decision</span><strong id="decision" class="is-empty">Not run yet</strong><small id="decision-detail">Press Buy and verify to run this task.</small></div>
+      <div class="metric"><span>Spend this run</span><strong id="spend">—</strong><small>test USDC</small></div>
+      <div class="metric"><span>Cost per verified configuration · all runs</span><strong id="ratio">—</strong><small id="ratio-detail">test USDC</small></div>
     </section>
     <section class="panel">
       <h2>Task</h2>
       <form id="run-form">
         <div class="controls">
           <label for="task">Catalogue task<select id="task" required disabled><option>Loading catalogue…</option></select></label>
-          <button id="run" type="submit" disabled>Buy and verify</button>
+          <div class="run-action">
+            <button id="run" type="submit" aria-describedby="spend-notice" disabled>Buy and verify</button>
+            <p class="spend-notice" id="spend-notice" role="status">Loading the testnet spending cap…</p>
+          </div>
         </div>
         <p class="question" id="question"></p>
         <details id="custom">
@@ -36,8 +39,8 @@
       </form>
     </section>
     <section class="panel">
-      <div class="section-head"><h2>Purchases</h2><span id="purchase-summary">No run selected</span></div>
-      <div class="table-scroll"><table>
+      <div class="section-head"><h2>Purchases</h2><span id="purchase-summary" role="status">No runs yet</span></div>
+      <div class="table-scroll" id="purchase-table" hidden><table>
         <thead><tr><th scope="col">Step and intent</th><th scope="col">Miner</th><th scope="col">Value and candidate</th><th scope="col">Field status</th><th scope="col">Test USDC</th><th scope="col">Signal and receipts</th></tr></thead>
         <tbody id="purchases"></tbody>
       </table></div>
@@ -45,17 +48,17 @@
     </section>
     <section class="panel">
       <h2>Local verification</h2>
-      <p id="check-meta" class="empty">Each candidate runs in a fresh temporary copy.</p>
+      <p id="check-meta" class="empty">Each candidate runs in a fresh temporary copy. Results appear after a run.</p>
       <ul id="issues" class="issues" hidden></ul>
       <div id="checks"></div>
     </section>
     <section class="panel">
       <div class="section-head"><h2>Cost leaderboard</h2><span id="lifetime"></span></div>
-      <ul id="leaderboard" class="rows"><li class="empty">No recorded runs.</li></ul>
+      <ul id="leaderboard" class="rows"><li class="empty">No runs yet</li></ul>
     </section>
     <section class="panel">
       <h2>Recent runs</h2>
-      <ul id="recent" class="rows"><li class="empty">No saved runs.</li></ul>
+      <ul id="recent" class="rows"><li class="empty">No runs yet</li></ul>
     </section>
   </main>
 </body>

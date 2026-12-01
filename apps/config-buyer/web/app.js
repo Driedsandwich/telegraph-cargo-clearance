@@ -1,8 +1,8 @@
 const element = (id) => document.getElementById(id);
 const nodes = Object.fromEntries([
-  'decision', 'decision-detail', 'spend', 'ratio', 'ratio-detail', 'task', 'run', 'question',
+  'decision', 'decision-detail', 'spend', 'ratio', 'ratio-detail', 'task', 'run', 'question', 'spend-notice',
   'custom', 'task-json', 'template', 'feedback', 'run-form', 'purchase-summary', 'purchases',
-  'purchases-empty', 'check-meta', 'issues', 'checks', 'lifetime', 'leaderboard', 'recent',
+  'purchases-empty', 'purchase-table', 'check-meta', 'issues', 'checks', 'lifetime', 'leaderboard', 'recent',
 ].map((id) => [id, element(id)]));
 
 const localeUsd = new Intl.NumberFormat('en', { maximumFractionDigits: 6, minimumFractionDigits: 3 });
@@ -26,7 +26,9 @@ async function request(path, options) {
 }
 
 function updateQuestion() {
-  nodes.question.textContent = taskMap.get(nodes.task.value)?.question ?? '';
+  const question = taskMap.get(nodes.task.value)?.question ?? '';
+  const parts = question.split(/(--[a-z][a-z0-9-]*(?:=[a-z0-9_.-]+)?)/gi);
+  nodes.question.replaceChildren(...parts.map((part, index) => index % 2 ? node('code', part) : part));
 }
 
 function cell(label, ...children) {
@@ -34,6 +36,12 @@ function cell(label, ...children) {
   td.dataset.label = label;
   td.append(...children);
   return td;
+}
+
+function cellContent(td) {
+  const content = node('div');
+  content.append(...td.childNodes);
+  td.append(content);
 }
 
 function purchaseRow(purchase) {
@@ -67,7 +75,8 @@ function purchaseRow(purchase) {
   row.append(cell('Step and intent', node('span', step), node('small', intent)),
     cell('Miner', node('span', minerId)), research,
     cell('Field status', ...Object.entries(fieldStatus).map(([field, status]) => node('small', `${field} · ${status}`))),
-    cell('Test USDC', node('span', money(costUsd))), audit);
+    cell('Test USDC', node('span', `${money(costUsd)} test USDC`)), audit);
+  for (const td of row.cells) cellContent(td);
   return row;
 }
 
@@ -87,8 +96,9 @@ function localCheck(check) {
 
 function dashboard({ leaderboard, recentRuns }) {
   nodes.ratio.textContent = money(leaderboard.costPerVerifiedUsd);
-  nodes['ratio-detail'].textContent = `test USDC · ${countLabel(leaderboard.verifiedCount, leaderboard.runCount)}`;
-  nodes.lifetime.textContent = `${money(leaderboard.totalCostUsd)} test USDC total`;
+  nodes['ratio-detail'].textContent = leaderboard.runCount
+    ? `test USDC · ${countLabel(leaderboard.verifiedCount, leaderboard.runCount)}` : 'test USDC';
+  nodes.lifetime.textContent = leaderboard.runCount ? `${money(leaderboard.totalCostUsd)} test USDC total` : '';
   const ranked = leaderboard.byTask.map((task) => {
     const row = node('li');
     const label = node('span', task.title);
@@ -97,7 +107,7 @@ function dashboard({ leaderboard, recentRuns }) {
     row.append(label, node('strong', ratio));
     return row;
   });
-  nodes.leaderboard.replaceChildren(...(ranked.length ? ranked : [node('li', 'No recorded runs.', 'empty')]));
+  nodes.leaderboard.replaceChildren(...(ranked.length ? ranked : [node('li', 'No runs yet', 'empty')]));
 
   const saved = recentRuns.map(({ runId, at, title, decision, totalCostUsd }) => {
     const row = node('li');
@@ -108,19 +118,30 @@ function dashboard({ leaderboard, recentRuns }) {
     row.append(label, node('strong', `${decision} · ${money(totalCostUsd)} test USDC`));
     return row;
   });
-  nodes.recent.replaceChildren(...(saved.length ? saved : [node('li', 'No saved runs.', 'empty')]));
+  nodes.recent.replaceChildren(...(saved.length ? saved : [node('li', 'No runs yet', 'empty')]));
 }
 
-function showRun(run) {
+function showRun(run, recorded = false) {
   const { decision, purchases, verdict, checks, issues, verifiedCandidate, task, nodeVersion } = run;
   nodes.decision.textContent = decision;
   nodes.decision.className = decision === 'VERIFIED' ? 'positive' : 'hold';
   nodes['decision-detail'].textContent = decision === 'HOLD' && verifiedCandidate
     ? `Local proof · ${verifiedCandidate}` : verifiedCandidate ?? task.title;
   nodes.spend.textContent = money(run.totalCostUsd);
-  nodes['purchase-summary'].textContent = `${purchases.length} paid · ${verdict}`;
+  const receiptCount = purchases.reduce((count, purchase) => count + purchase.receiptHashes.length, 0);
+  const time = run.completedAt.replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC');
+  const status = nodes['purchase-summary'];
+  status.className = 'result-status';
+  status.dataset.state = recorded ? 'recorded' : purchases.length ? 'live' : 'no-purchase';
+  status.textContent = recorded ? `Recorded run · ${time}` : purchases.length
+    ? `Live testnet run · ${receiptCount} receipts · ${time}` : 'No purchase completed';
+  if (purchases.length || recorded) {
+    status.append(node('small', purchases.length ? `${purchases.length} paid · ${verdict}` : 'No purchase completed'));
+  }
   nodes.purchases.replaceChildren(...purchases.map(purchaseRow));
+  nodes['purchase-table'].hidden = purchases.length === 0;
   nodes['purchases-empty'].hidden = purchases.length !== 0;
+  nodes['purchases-empty'].textContent = 'No paid answers or receipts for this run.';
   nodes['check-meta'].textContent = `${task.title} · Node ${nodeVersion}${checks.length ? '' : ' · No candidate executed'}`;
   nodes.issues.hidden = issues.length === 0;
   nodes.issues.replaceChildren(...issues.map(({ input, minerId, message }) =>
@@ -136,7 +157,7 @@ nodes.template.addEventListener('click', () => {
 });
 nodes['run-form'].addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (busy) return;
+  if (busy || nodes.run.disabled) return;
   const custom = nodes['task-json'].value.trim();
   let input;
   try {
@@ -171,19 +192,30 @@ nodes['run-form'].addEventListener('submit', async (event) => {
 });
 
 async function init() {
-  const { tasks } = await request('/api/tasks');
+  const [{ tasks }, { perRunCapTestUsdc }] = await Promise.all([request('/api/tasks'), request('/api/config')]);
+  if (!Number.isFinite(perRunCapTestUsdc)) throw new Error('The testnet spending cap could not be loaded.');
+  const cap = Number(perRunCapTestUsdc.toFixed(2)) === perRunCapTestUsdc
+    ? perRunCapTestUsdc.toFixed(2) : String(perRunCapTestUsdc);
+  nodes['spend-notice'].textContent = `Spends test USDC on Telegraph testnet (no real money). Up to ${cap} test USDC per run.`;
   for (const task of tasks) taskMap.set(task.id, task);
   nodes.task.replaceChildren(...tasks.map(({ title, id }) => {
     const option = node('option', title);
     option.value = id;
     return option;
   }));
-  for (const id of ['task', 'run', 'template']) nodes[id].disabled = false;
+  for (const id of ['task', 'template']) nodes[id].disabled = false;
   updateQuestion();
   nodes.feedback.textContent = '';
   const selected = new URLSearchParams(location.search).get('run');
-  if (selected) showRun(await request('/api/runs/' + encodeURIComponent(selected)));
-  else dashboard(await request('/api/runs'));
+  try {
+    if (selected) showRun(await request('/api/runs/' + encodeURIComponent(selected)), true);
+    else dashboard(await request('/api/runs'));
+  } finally {
+    nodes.run.disabled = false;
+  }
 }
 
-init().catch((error) => { nodes.feedback.textContent = error.message; });
+init().catch((error) => {
+  if (nodes.run.disabled) nodes['spend-notice'].textContent = 'Run setup could not be loaded. Reload to try again.';
+  nodes.feedback.textContent = error.message;
+});
