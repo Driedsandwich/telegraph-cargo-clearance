@@ -11,7 +11,7 @@ Use the workspace root and Node.js 22 or newer. The app uses built-in Node modul
 Fixture mode runs offline with a fake transport and needs no account. For an actual testnet run, create an Anjoman account, claim test USDC from the faucet, deposit it into Telegraph escrow, and create an API key. Export the key as `TELEGRAPH_API_KEY` in the router's environment and set `FLEET_MODE=testnet`. Use public site names and locations because requests to Telegraph are public.
 
 ```sh
-export TELEGRAPH_API_KEY='your-testnet-key'
+export TELEGRAPH_API_KEY='<key>'
 export FLEET_MODE=testnet
 ```
 

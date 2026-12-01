@@ -14,7 +14,7 @@ Use Node.js 22 or later and npm for the workspace test command. The app has no n
 4. Create a testnet API key and set `TELEGRAPH_API_KEY` in your server or CLI environment.
 
 ```sh
-export TELEGRAPH_API_KEY='<your-testnet-key>'
+export TELEGRAPH_API_KEY='<key>'
 ```
 
 Use **testnet only**. Core uses `https://devnode.telegraphprotocol.com` for public reads and `https://backend.telegraphprotocol.com` for purchases. Only the service uses the key. Telegraph questions are public. Use public company, vessel and port names and keep personal data and confidential cargo details out of the ticket. Only the screened names and the corridor question go to Telegraph. The local ledger includes the full ticket and its buy and sell prices.

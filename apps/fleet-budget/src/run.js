@@ -82,7 +82,7 @@ export async function runFleet(rawInput, {
   const runCap = Math.min(input.budgetUsd, Number(process.env.BUDGET_PER_RUN_USD?.trim() || 0.30));
   // The fixture token stays inside an in-memory transport. Live credentials come from the environment.
   const telegraph = mode === 'fixture'
-    ? new Telegraph({ apiKey: 'offline-fixture-token', fetchImpl: fetchImpl ?? fixtureFetch(input.scenario) })
+    ? new Telegraph({ apiKey: 'fixture1', fetchImpl: fetchImpl ?? fixtureFetch(input.scenario) })
     : new Telegraph({ fetchImpl });
   const budget = new Budget({ perRunUsd: runCap }, daySpendStore);
   const ledger = new Ledger(directory);
