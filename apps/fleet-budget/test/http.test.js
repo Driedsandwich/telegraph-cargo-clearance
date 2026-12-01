@@ -49,7 +49,7 @@ test('Fleet applies the optional run token to local and serverless POSTs', async
 test('Fleet returns a keyed run without another purchase when the same request is redelivered', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'fleet-idempotency-'));
   const previous = process.env;
-  process.env = { ...previous, FLEET_LEDGER_DIR: directory, FLEET_MODE: 'testnet', TELEGRAPH_API_KEY: 'fleet-idempotency1' };
+  process.env = { ...previous, FLEET_LEDGER_DIR: directory, FLEET_MODE: 'testnet', TELEGRAPH_API_KEY: 'fleet-idem1' };
   t.after(() => {
     process.env = previous;
     rmSync(directory, { recursive: true, force: true });
