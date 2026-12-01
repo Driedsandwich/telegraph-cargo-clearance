@@ -1,0 +1,19 @@
+{
+  "name": "telegraph-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./src/telegraph.js",
+    "./budget": "./src/budget.js",
+    "./ledger": "./src/ledger.js",
+    "./crosscheck": "./src/crosscheck.js",
+    "./pick_miners": "./src/pick_miners.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

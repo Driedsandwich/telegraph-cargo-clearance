@@ -1,0 +1,7 @@
+{
+  "name": "telegraph-h2-workspace",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test packages/*/test/*.test.js apps/*/test/*.test.js" }
+}
