@@ -26,7 +26,7 @@ async function request(handler, method, url, { parsed, raw, headers = {} } = {})
 test('Fleet applies the optional run token to local and serverless POSTs', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'fleet-run-token-'));
   const previous = process.env;
-  const token = 'fleet-run-token-fixture';
+  const token = 'fleet-rt1';
   process.env = { ...previous, RUN_TOKEN: token, FLEET_LEDGER_DIR: directory, FLEET_MODE: 'fixture' };
   t.after(() => {
     process.env = previous;
@@ -148,7 +148,7 @@ test('Fleet rejects invalid original caps in config and before any run purchase'
   const directory = mkdtempSync(join(tmpdir(), 'fleet-invalid-cap-'));
   const previous = process.env;
   process.env = { ...previous, FLEET_LEDGER_DIR: directory, FLEET_MODE: 'testnet',
-    TELEGRAPH_API_KEY: 'fake-fleet-cap-key' };
+    TELEGRAPH_API_KEY: 'fake-key1' };
   t.after(() => {
     process.env = previous;
     rmSync(directory, { recursive: true, force: true });

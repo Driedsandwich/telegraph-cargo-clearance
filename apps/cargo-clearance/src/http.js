@@ -1,4 +1,4 @@
-import { matchesRunToken } from '../../../packages/core/src/run_token.js';
+import { matchesRunToken } from '../../../packages/core/src/run_guard.js';
 import { runCargo } from './run.js';
 
 const bodyLimit = 16 * 1024;

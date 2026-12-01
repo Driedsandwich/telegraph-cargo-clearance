@@ -297,7 +297,7 @@ test('Cargo requires a matching run token on local and serverless purchase POSTs
   const { asks, options } = harness(t);
   const local = createCargoServer(options).listeners('request')[0];
   setEnv(t, 'CARGO_LEDGER_DIR', options.ledgerDir);
-  const token = 'cargo-run-token-fixture';
+  const token = 'cargo-rt1';
   setEnv(t, 'RUN_TOKEN', token);
   t.mock.method(globalThis, 'fetch', options.fetchImpl);
   for (const handler of [local, serverlessRun]) {

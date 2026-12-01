@@ -25,7 +25,7 @@ esac
 `, { mode: 0o700 });
   const child = spawn(script, {
     stdio: 'ignore',
-    env: { ...process.env, PATH: `${scripts}:${process.env.PATH}`, TELEGRAPH_API_KEY: 'smoke-fixture-key' },
+    env: { ...process.env, PATH: `${scripts}:${process.env.PATH}`, TELEGRAPH_API_KEY: 'smoke-key1' },
   });
   const [status] = await once(child, 'close');
   const runs = join(root, 'runs');

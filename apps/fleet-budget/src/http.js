@@ -1,5 +1,5 @@
 import { configuredBudgetCaps } from '../../../packages/core/src/budget.js';
-import { matchesRunToken } from '../../../packages/core/src/run_token.js';
+import { matchesRunToken } from '../../../packages/core/src/run_guard.js';
 import { InputError } from './input.js';
 import { runFleet } from './run.js';
 

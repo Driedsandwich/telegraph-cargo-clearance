@@ -331,7 +331,7 @@ function callEndpoint(listener, method, url, input, serverless = false, headers)
 test('Config checks the run token before contacting Telegraph on either HTTP entry', async (t) => {
   const options = await workspace(t);
   const previous = process.env;
-  const token = 'config-run-token-fixture';
+  const token = 'config-rt1';
   process.env = { ...previous, RUN_TOKEN: token, CONFIG_BUYER_DATA_DIR: options.root };
   t.after(() => { process.env = previous; });
   const transport = fake([traces[0], traces[0]]);

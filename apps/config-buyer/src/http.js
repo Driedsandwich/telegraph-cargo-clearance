@@ -1,4 +1,4 @@
-import { matchesRunToken } from '../../../packages/core/src/run_token.js';
+import { matchesRunToken } from '../../../packages/core/src/run_guard.js';
 import { run } from './run.js';
 import { InputError } from './tasks.js';
 
