@@ -6,15 +6,17 @@ Telegraph Hackathon Season II · Apps & Agents · Mission 08, Commodities — �
 
 ## Prerequisites and setup
 
-Use Node.js 22 or later and npm for the workspace test command. The app has no npm dependencies.
+Use Node.js `>=22` and npm for the workspace test command. The app has no npm dependencies.
 
 1. Create an Anjoman account.
 2. Claim test USDC from the faucet.
 3. Deposit the test USDC into your Telegraph testnet escrow.
 4. Create a testnet API key and set `TELEGRAPH_API_KEY` in your server or CLI environment.
 
-```sh
-export TELEGRAPH_API_KEY='<key>'
+```bash
+read -rsp 'Telegraph testnet API key: ' TELEGRAPH_API_KEY
+printf '\n'
+export TELEGRAPH_API_KEY
 ```
 
 Use **testnet only**. Core uses `https://devnode.telegraphprotocol.com` for public reads and `https://backend.telegraphprotocol.com` for purchases. Only the service uses the key. Telegraph questions are public. Use public company, vessel and port names and keep personal data and confidential cargo details out of the ticket. Only the screened names and the corridor question go to Telegraph. The local ledger includes the full ticket and its buy and sell prices.
@@ -31,6 +33,8 @@ npm test
 ```
 
 The desk listens at `http://127.0.0.1:8787` by default. Set `PORT` to change the port. The static sample is at `/mockup.html`. For the Vercel Node handler at `api/run.js`, use the app as the project root and include source files outside that directory so the function can load `packages/core`. If hosting the web UI in the same project, serve `web` as the static output. Restrict access to any hosted endpoint that can spend an account’s test balance.
+
+Set `RUN_TOKEN` on the server to require a matching `X-Run-Token` header on `POST /api/run`. Unset it to use the default demo behavior.
 
 The examples contain illustrative trade inputs. Current corridor conditions, the current listing status of PDVSA, and live miner answers are not yet verified. The tests simulate a match on the named public entity and an unresolved answer for a far-future laycan.
 
@@ -79,7 +83,7 @@ The standalone server’s `GET /api/runs/<runId>` returns the original completed
 
 The app plans and runs the checks automatically. It uses core `pickMiners` to select three distinct miners for each sanctions screen and two for the corridor. If too few are available for a check, the app skips its purchases and holds it. Core `crossCheck` compares `matched` as a boolean and `outcome` as `yes`, `no` or `unresolved`. All required answers must be usable and agree. An agreed match or shipping suspension yields REJECT when all checks are conclusive. Any failed, budget-refused, unknown, disputed or unresolved required check yields HOLD, even when another check finds a match. The decision reason names the first check that caused the decision, and the check list shows all dispositions. CLEAR requires every necessary check to clear. Invalid tickets, including zero or negative tons, are refused before discovery or any purchase.
 
-Core `Budget` guards each ask. The app uses core’s 0.01 test USDC estimate and purchase ceiling for each miner. A ticket makes up to five asks without a vessel or eight with one. At the estimate these would total 0.05 or 0.08 test USDC.
+Before each ask, core `Budget` compares the app’s 0.01 test USDC bid per miner with the configured caps. A ticket makes up to five asks without a vessel or eight with one. At the estimate these would total 0.05 or 0.08 test USDC.
 
 | Cap | Default | Environment variable |
 | --- | ---: | --- |
@@ -97,12 +101,12 @@ Run the app or CLI with the same `CARGO_LEDGER_DIR` to share its ledgers. The st
 node apps/cargo-clearance/cli.js --verify <run-id>
 ```
 
-The command calls core `Ledger.verifyRun(runId, telegraph)`. It re-reads each recorded signal on the testnet and prints its ledger line number, signal hash and `verified`, `not_found` or `error` status. This verifies signal retrieval. Review the receipt hashes and evidence separately when checking the underlying claims.
+The CLI reports each eligible ledger line and its signal lookup status. A line is `verified` when the returned signal and receipt hashes match the ledger. Pending, mismatched or unavailable evidence gives exit code 1. The check covers reported hashes.
 
 ## Known limitations
 
 - The daily cap is shared within a process and resets when it restarts. Serverless instances have separate caps and ephemeral ledgers. Durable shared spend and ledger storage would be needed for a multi-instance desk.
-- Core exposes confirmed costs from normalized paid responses. The app cannot attribute an unconfirmed charge after a transport failure. Check account spend and the ledger before retrying an interrupted request, which could buy the same evidence again.
+- The app keeps an unknown charge’s bid reserved in the daily budget and stops purchases for that run. It also stops when a reported charge exceeds a cap or the bid, logs the full amount, and excludes that answer. The provider controls the actual charge.
 - The desk compares miner answers. Name-only screening lacks entity identifiers such as IMO numbers, and agreement cannot establish source independence, cargo origin, title, or assayed quality.
 - Live testnet pricing, miner coverage, receipts, response times and hosted behavior are not yet verified. The test suite uses fake fetches. Sequential asks can exceed a hosted function’s execution time.
 

@@ -1,3 +1,4 @@
+import { matchesRunToken } from '../../../packages/core/src/run_token.js';
 import { run } from './run.js';
 import { InputError } from './tasks.js';
 
@@ -64,6 +65,10 @@ export async function handleRun(req, res, options) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     sendError(res, 405, 'Use POST to start a run.');
+    return;
+  }
+  if (!matchesRunToken(req.headers?.['x-run-token'])) {
+    sendError(res, 401, 'A valid X-Run-Token is required.');
     return;
   }
   try {

@@ -1,4 +1,6 @@
 import { withBudgetLock } from './budget.js';
+import { isEvidenceHash } from './ledger.js';
+import { unitsToUsd, usdToUnits } from './money.js';
 
 /** @typedef {import('./telegraph.js').Telegraph} Telegraph */
 /** @typedef {import('./telegraph.js').MinerId} MinerId */
@@ -14,7 +16,7 @@ import { withBudgetLock } from './budget.js';
  *   value: number | boolean | string | null, spread: number | null, values: FieldAnswer[]
  * }} FieldResult
  * @typedef {{
- *   telegraph: Pick<Telegraph, 'minerAsk'>, budget: Pick<Budget, 'canSpend' | 'record'>,
+ *   telegraph: Pick<Telegraph, 'minerAsk'>, budget: Budget,
  *   ledger: Pick<Ledger, 'add'>, intent: string, params?: Params, minerIds: MinerId[],
  *   fields: Field[], minAnswers?: number, estimateUsd?: number
  * }} CrossCheckOptions
@@ -66,37 +68,57 @@ export async function crossCheck({
 
   const purchases = [];
   const attempts = [];
-  let totalCostUsd = 0;
+  let totalCost = 0n;
   for (const minerId of minerIds) {
     const event = { step: 'minerAsk', intent, params, minerId };
-    const purchase = await withBudgetLock(budget, async () => {
+    await withBudgetLock(budget, async () => {
       const decision = budget.canSpend(estimateUsd);
       if (!decision.allowed) {
-        return { ok: false, kind: 'budget_refused', reason: decision.reason };
+        ledger.add({ ...event, ok: false, kind: 'budget_refused', reason: decision.reason });
+        attempts.push({ minerId, kind: 'budget_refused' });
+        return;
       }
-      const response = await telegraph.minerAsk(minerId, { intent, params, maxSpendUsd: estimateUsd });
-      if (response.ok) budget.record(response.costUsd);
-      return response;
-    });
-    if (!purchase.ok) {
-      const reason = 'reason' in purchase ? purchase.reason : undefined;
-      ledger.add({ ...event, ok: false, kind: purchase.kind, reason });
-      attempts.push({ minerId, kind: purchase.kind });
-      continue;
-    }
 
-    totalCostUsd += purchase.costUsd;
-    purchases.push(purchase);
-    attempts.push({ minerId, purchase });
-    ledger.add({
-      ...event,
-      ok: true,
-      costUsd: purchase.costUsd,
-      signalHash: purchase.signalHash,
-      receiptHashes: purchase.payments.map(({ receipt_hash }) => receipt_hash).filter(Boolean),
-      latencyMs: purchase.latencyMs,
-      fieldStatus: purchase.fieldStatus,
-      resultExcerpt: JSON.stringify(purchase.result),
+      // The shared lock holds the bid while the POST is in flight.
+      let purchase;
+      try {
+        purchase = await telegraph.minerAsk(minerId, { intent, params, maxSpendUsd: estimateUsd });
+      } catch {
+        purchase = { ok: false, kind: 'error', chargeStatus: 'unknown' };
+      }
+      const cost = usdToUnits(purchase?.costUsd);
+      if (purchase?.ok && cost === null) {
+        const reported = purchase.costUsd;
+        purchase = { ok: false, kind: 'invalid_cost', chargeStatus: 'unknown',
+          reportedCostUsd: Number.isFinite(reported) && reported >= 0 ? reported : undefined };
+      }
+      if (!purchase?.ok) {
+        const unknown = purchase?.chargeStatus !== 'unpaid';
+        const kind = unknown ? 'charge_unknown' : purchase.kind;
+        if (unknown) budget.reserveUnknownCharge(estimateUsd);
+        ledger.add({ ...event, ok: false, kind, reason: unknown ? purchase?.kind ?? 'invalid_response' : undefined,
+          reservedUsd: unknown ? estimateUsd : undefined, reportedCostUsd: purchase?.reportedCostUsd });
+        attempts.push({ minerId, kind });
+        return;
+      }
+
+      const reason = budget.chargeViolation(purchase.costUsd, estimateUsd);
+      budget.record(purchase.costUsd);
+      if (reason) budget.stopPurchases('provider_limit');
+      const signalHash = isEvidenceHash(purchase.signalHash) ? purchase.signalHash : null;
+      const payments = (Array.isArray(purchase.payments) ? purchase.payments : [])
+        .filter((payment) => isEvidenceHash(payment?.receipt_hash));
+      const kind = reason ? 'charge_exceeded' : !signalHash || !payments.length ? 'pending_verification' : undefined;
+      const fieldStatus = kind ? Object.fromEntries(fields.map(({ name }) => [name, kind])) : purchase.fieldStatus;
+      totalCost += cost;
+      purchases.push({ ...purchase, signalHash, payments, fieldStatus, ...(kind ? { kind } : {}) });
+      attempts.push({ minerId, purchase: kind ? undefined : purchase, kind });
+      ledger.add({
+        ...event, ok: true, kind, reason: reason ?? undefined, costUsd: purchase.costUsd,
+        signalHash, receiptHashes: payments.map(({ receipt_hash }) => receipt_hash),
+        latencyMs: purchase.latencyMs, fieldStatus,
+        resultExcerpt: JSON.stringify(purchase.result),
+      });
     });
   }
 
@@ -110,5 +132,5 @@ export async function crossCheck({
     }));
     return [field.name, compare(field, values, minAnswers)];
   });
-  return { fields: Object.fromEntries(results), totalCostUsd: Number(totalCostUsd.toPrecision(15)), purchases };
+  return { fields: Object.fromEntries(results), totalCostUsd: unitsToUsd(totalCost), purchases };
 }

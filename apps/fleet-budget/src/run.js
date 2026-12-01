@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { Budget } from '../../../packages/core/src/budget.js';
+import { Budget, configuredBudgetCaps } from '../../../packages/core/src/budget.js';
 import { crossCheck } from '../../../packages/core/src/crosscheck.js';
 import { Ledger } from '../../../packages/core/src/ledger.js';
+import { unitsToUsd, usdToUnits } from '../../../packages/core/src/money.js';
 import { pickMiners } from '../../../packages/core/src/pick_miners.js';
 import { Telegraph } from '../../../packages/core/src/telegraph.js';
 import { fixtureFetch } from './fixture.js';
@@ -15,18 +16,18 @@ import { openMachine } from './processes.js';
 import { resolveWeather } from './weather.js';
 
 const BID_USD = 0.01;
+const bidUnits = usdToUnits(BID_USD);
+const fixtureDaySpend = new Map();
 const usd = (value) => Number(value.toPrecision(15));
 const amount = (value) => value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
 const testUsdc = (value) => `${amount(value)} test USDC`;
 
-export function configuredRunCap() {
-  return Number(process.env.BUDGET_PER_RUN_USD?.trim() || 0.30);
-}
 const budgetReasons = {
   per_call: 'Per-call cap cannot cover the miner bid.',
   per_run: 'Shared run budget cannot cover the miner bid.',
   per_day: 'UTC daily cap cannot cover the miner bid.',
-  provider_limit: 'A prior response exceeded the miner bid.',
+  provider_limit: 'A prior reported charge exceeded a cap or the miner bid.',
+  charge_unknown: 'The charge for a prior purchase is unknown.',
 };
 
 /** @param {string} reason */
@@ -53,15 +54,17 @@ export function readRun(id, directory = ledgerDirectory()) {
 
 function outcomeForCheck(machine, result, field, unit, scale, events) {
   const { value, verdict } = result.fields[field];
-  const failed = events.find((event) => !event.ok || event.costUsd > BID_USD);
+  const failed = events.find((event) => !event.ok || event.kind === 'charge_exceeded');
   if (failed) {
-    const cause = budgetReasons[failed.reason] ?? (
-      failed.ok ? 'The reported cost exceeded the bid.' : `Purchase failed (${failed.kind}).`
-    );
+    const cause = failed.ok ? `The reported cost exceeded a cap or the bid (${failed.reason}).`
+      : budgetReasons[failed.reason] ?? `Purchase failed (${failed.kind}).`;
     return noEvidence(`${machine.subject} input from miner ${failed.minerId} could not be used. ${cause}`);
   }
   if (verdict === 'UNKNOWN') {
     const unusable = result.fields[field].values.find((answer) => answer.status !== 'ok' || !Number.isFinite(answer.value));
+    if (unusable?.status === 'pending_verification') {
+      return noEvidence(`${machine.subject} input from miner ${unusable.minerId} is pending verification.`);
+    }
     return { verdict, value, reason: `${machine.subject} input from miner ${unusable?.minerId ?? 'unknown'} was missing or invalid.` };
   }
   if (verdict === 'DISAGREE') {
@@ -84,25 +87,29 @@ export async function runFleet(rawInput, {
 } = {}) {
   const input = validateInput(rawInput);
   if (!['fixture', 'testnet'].includes(mode)) throw new Error('FLEET_MODE must be fixture or testnet.');
-  const runCap = Math.min(input.budgetUsd, configuredRunCap());
+  const caps = configuredBudgetCaps();
+  const requestedUnits = usdToUnits(input.budgetUsd);
+  const capUnits = usdToUnits(caps.perRunUsd);
+  const runCap = requestedUnits < capUnits ? input.budgetUsd : caps.perRunUsd;
   // The fixture token stays inside an in-memory transport. Live credentials come from the environment.
   const telegraph = mode === 'fixture'
     ? new Telegraph({ apiKey: 'fixture1', fetchImpl: fetchImpl ?? fixtureFetch(input.scenario) })
     : new Telegraph({ fetchImpl });
-  const budget = new Budget({ perRunUsd: runCap }, daySpendStore);
+  const store = daySpendStore ?? (mode === 'fixture' ? fixtureDaySpend : undefined);
+  const budget = new Budget({ ...caps, perRunUsd: runCap }, store);
   const ledger = new Ledger(directory);
   const runId = randomUUID();
   const machines = [];
   const receipts = [];
-  let spend = 0;
-  let providerExceededBid = false;
+  let spend = 0n;
 
   /** @param {import('./machines.js').MachineId} id */
   async function runMachine(id, session) {
     const machine = MACHINES[id];
     const settings = input.machines[id];
     const expected = makeRequest(id, settings);
-    const maxPriceUsd = usd(BID_USD * machine.miners);
+    const maxPriceUnits = bidUnits * BigInt(machine.miners);
+    const maxPriceUsd = unitsToUsd(maxPriceUnits);
     const base = { id, label: machine.label, pid: session?.pid ?? null, request: expected,
       minerCount: machine.miners, quotaUsd: settings.quotaUsd, maxPriceUsd };
     const location = { params: expected.params, field: machine.field ?? null, unit: machine.unit ?? null };
@@ -116,15 +123,15 @@ export async function runFleet(rawInput, {
     async function route(request) {
       const loss = `$${amount(request.estimatedLossUsd)}`;
       const price = testUsdc(maxPriceUsd);
-      if (request.estimatedLossUsd <= maxPriceUsd) {
+      if (usdToUnits(request.estimatedLossUsd) <= maxPriceUnits) {
         return stop('refused', 'value', `Estimated loss ${loss} must exceed the ${price} maximum bid.`);
       }
-      if (settings.quotaUsd < maxPriceUsd) {
+      if (usdToUnits(settings.quotaUsd) < maxPriceUnits) {
         return stop('refused', 'quota', `Machine quota ${testUsdc(settings.quotaUsd)} cannot cover the ${price} maximum bid.`);
       }
-      if (providerExceededBid) return stop('refused', 'provider_limit', budgetReasons.provider_limit);
-      if (usd(spend + maxPriceUsd) > runCap) {
-        return stop('refused', 'per_run', `Shared run budget has ${testUsdc(usd(runCap - spend))} left. This check needs ${price}.`);
+      if (budget.stopReason) return stop('refused', budget.stopReason, budgetReasons[budget.stopReason]);
+      if (usdToUnits(budget.remainingRunUsd) < maxPriceUnits) {
+        return stop('refused', 'per_run', `Shared run budget has ${testUsdc(budget.remainingRunUsd)} left. This check needs ${price}.`);
       }
       const allowance = budget.canSpend(BID_USD);
       if (!allowance.allowed) return stop('refused', allowance.reason, budgetReasons[allowance.reason]);
@@ -151,15 +158,11 @@ export async function runFleet(rawInput, {
       const result = await crossCheck({
         telegraph: {
           async minerAsk(minerId, question) {
-            if (providerExceededBid) return { ok: false, kind: 'budget_refused', reason: 'provider_limit' };
             const purchase = await telegraph.minerAsk(minerId, question);
             if (!purchase.ok) return purchase;
             const value = purchase.result?.[field];
             return {
               ...purchase,
-              signalHash: typeof purchase.signalHash === 'string' && purchase.signalHash ? purchase.signalHash : null,
-              payments: Array.isArray(purchase.payments)
-                ? purchase.payments.filter((payment) => typeof payment?.receipt_hash === 'string') : [],
               result: { [field]: Number.isFinite(value) && (id !== 'rover' || value >= 0) ? value : null },
               fieldStatus: typeof purchase.fieldStatus?.[field] === 'string' ? { [field]: purchase.fieldStatus[field] } : {},
             };
@@ -169,10 +172,7 @@ export async function runFleet(rawInput, {
         ledger: {
           add(event) {
             const step = `${id}.${event.step}`;
-            if (event.ok && event.costUsd > BID_USD) providerExceededBid = true;
-            const reason = event.ok
-              ? (event.costUsd > BID_USD ? `${approval} Reported cost exceeded the bid.` : approval)
-              : event.reason ?? event.kind;
+            const reason = event.reason ?? event.kind ?? approval;
             ledger.add({ ...event, step, reason });
             events.push({ ...event, reason });
           },
@@ -183,8 +183,8 @@ export async function runFleet(rawInput, {
         minAnswers: machine.miners, estimateUsd: BID_USD,
       });
 
-      spend = usd(spend + result.totalCostUsd);
       for (const event of events.filter(({ ok }) => ok)) {
+        spend += usdToUnits(event.costUsd);
         const answer = result.fields[field].values.find(({ minerId }) => minerId === event.minerId);
         receipts.push({
           step: `${id}.minerAsk`, intent: request.intent, minerId: event.minerId, value: answer.value,
@@ -195,10 +195,11 @@ export async function runFleet(rawInput, {
       const evidence = outcomeForCheck(machine, result, field, unit, scale, events);
       const refused = events.every((event) => event.kind === 'budget_refused');
       const bought = result.purchases.length > 0;
+      const unusable = events.find(({ kind }) => kind === 'charge_exceeded' || kind === 'pending_verification');
       return {
         status: bought ? 'bought' : refused ? 'refused' : 'failed',
-        code: bought ? 'approved' : refused ? events[0].reason : 'purchase_failed',
-        reason: bought ? approval : evidence.reason,
+        code: unusable?.kind ?? (bought ? 'approved' : refused ? events[0].reason : 'purchase_failed'),
+        reason: bought && !unusable ? approval : evidence.reason,
         field, unit, costUsd: result.totalCostUsd, evidence,
       };
     }
@@ -246,16 +247,16 @@ export async function runFleet(rawInput, {
     }
     for (const [id, session] of sessions) machines.push(await runMachine(id, session));
     const usefulOutcomes = machines.filter(({ useful }) => useful).length;
+    const spentUsd = unitsToUsd(spend);
     result = {
       runId, network: 'testnet', mode, scenario: input.scenario, completedAt: new Date().toISOString(),
-      budget: { requestedUsd: input.budgetUsd, limitUsd: runCap, spentUsd: spend,
-        remainingUsd: Math.max(0, usd(runCap - spend)) },
-      usefulOutcomes, costPerUsefulOutcomeUsd: usefulOutcomes ? usd(spend / usefulOutcomes) : null,
+      budget: { requestedUsd: input.budgetUsd, limitUsd: runCap, spentUsd, remainingUsd: budget.remainingRunUsd },
+      usefulOutcomes, costPerUsefulOutcomeUsd: usefulOutcomes ? usd(spentUsd / usefulOutcomes) : null,
       machines, receipts,
     };
     return result;
   } finally {
     await Promise.all([...sessions.values()].map((session) => session?.close()));
-    ledger.close(result ?? { interrupted: true, totalCostUsd: spend });
+    ledger.close(result ?? { interrupted: true, totalCostUsd: unitsToUsd(spend) });
   }
 }

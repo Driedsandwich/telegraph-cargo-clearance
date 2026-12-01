@@ -9,7 +9,9 @@ const [command, runId] = process.argv.slice(2);
 try {
   if (command === '--verify-ledger' && runId) {
     const ledger = new Ledger(dataDir());
-    console.log(JSON.stringify(await ledger.verifyRun(runId, new Telegraph()), null, 2));
+    const result = await ledger.verifyRun(runId, new Telegraph());
+    console.log(JSON.stringify(result, null, 2));
+    if (result.some(({ status }) => status !== 'verified')) process.exitCode = 1;
   } else if (command && !command.startsWith('--') && !runId) {
     const result = await run(JSON.parse(await readFile(command, 'utf8')));
     console.log(JSON.stringify(result, null, 2));

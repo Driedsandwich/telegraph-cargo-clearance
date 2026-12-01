@@ -1,6 +1,6 @@
 # Telegraph receipts: three apps that buy answers they can check
 
-Three small Node 22 apps for Telegraph Hackathon Season II (Apps & Agents, **testnet only**). Each app buys intelligence from the Telegraph network on its own, cross-checks it across ranked miners, keeps every receipt, and holds instead of acting when the answers disagree or are missing.
+Three small apps for Telegraph Hackathon Season II (Apps & Agents, **testnet only**) using Node.js `>=22`. They buy answers from ranked Telegraph miners, cross-check eligible answers, and log purchase attempts, reported charges, and available signal and receipt hashes. Answers with missing evidence stay pending verification and are excluded from decisions.
 
 | App | Mission | What it decides |
 |---|---|---|
@@ -8,22 +8,25 @@ Three small Node 22 apps for Telegraph Hackathon Season II (Apps & Agents, **tes
 | [Fleet Budget](apps/fleet-budget/README.md) | 11 Autonomous Systems | Which of three simulated machines may buy an answer from one shared budget |
 | [Config Buyer](apps/config-buyer/README.md) | 10 Model Economy | Which Node.js setting actually works, and the cost per verified configuration |
 
-All three share [`packages/core`](packages/core/README.md): a Telegraph client, a hard budget guard (per call, run and day), an append-only receipt ledger, and a cross-check that returns AGREE, DISAGREE or UNKNOWN.
+The apps share a Telegraph client, purchase ledger, budget checks, and a cross-check that returns AGREE, DISAGREE or UNKNOWN. [Shared core](packages/core/README.md)
 
 ## Quick start
 
 ```bash
-node -v            # 22 or later; no npm installs are needed
+node -v            # Node.js >=22. No npm installs needed.
 npm test           # runs every test offline with fake responses
 ```
 
-Each app's README explains how to create an Anjoman account, claim test USDC, create an API key, and run it against Telegraph testnet. The tutorial in [docs/TUTORIAL.md](docs/TUTORIAL.md) walks through one run and how to verify it from its receipts.
+Each app's README explains how to set up a testnet account, fund it, and load the API key. The tutorial includes offline examples and shows how to match the ledger's signal and receipt hashes against a testnet lookup. [Tutorial](docs/TUTORIAL.md)
 
 ## Safety
 
 - Testnet only. Test USDC has no real-world value.
-- The API key is read from the environment and never written to responses, logs or ledgers.
-- Every paid call passes the budget guard first; a `402 Payment Required` is never shown as a purchase.
+- The client reads its API key from the environment and redacts it from returned messages and data.
+- Before each purchase, the app checks its bid against the per-call, per-run and UTC-day caps. It logs a 402 as unpaid, keeps the bid reserved after an unknown charge, and records valid reported charges in full. An unknown charge or a charge above a cap or bid stops later purchases in that run. The provider controls the amount it charges.
+- The UTC-day check covers a single process. Cargo and Fleet keep their daily totals in memory, with separate fixture and testnet totals in Fleet. Config Buyer also restores totals from its local ledger on restart. Account-wide limits need a coordinated store across processes and hosts.
+- Budget environment settings use nonnegative decimal amounts with up to six fractional digits. Blank settings use the defaults. The apps compare caps, bids and reported charges in whole millionths of a test USDC.
+- Set the server-side `RUN_TOKEN` to require a matching `X-Run-Token` header on `POST /api/run`. Unset `RUN_TOKEN` for the open demo behavior. An empty setting rejects every run POST. This check applies to local and serverless handlers. The bundled browser consoles require a trusted proxy to supply the header when it is enabled.
 - Requests to Telegraph are public, so the examples use public company, vessel, port and place names only.
 
 ## License

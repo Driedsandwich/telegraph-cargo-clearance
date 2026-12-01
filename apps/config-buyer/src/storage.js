@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { usdToUnits } from '../../../packages/core/src/money.js';
 
 export const dataDir = () => resolve(process.env.CONFIG_BUYER_DATA_DIR ||
   fileURLToPath(new URL('../', import.meta.url)));
@@ -51,14 +52,19 @@ export function dayStore(root) {
     stores.set(key, {
       get(day) {
         if (!days.has(day)) {
-          let amount = 0;
+          let amount = 0n;
           for (const records of allRuns(key)) {
-            for (const event of paidEvents(records)) {
+            for (const event of records.filter(({ step }) => step === 'minerAsk')) {
               const at = event.params?.recordedAt ?? records[0].at;
-              if (at.slice(0, 10) === day) amount += event.costUsd;
+              if (at.slice(0, 10) !== day) continue;
+              const cost = event.ok ? event.costUsd : event.reservedUsd ?? 0;
+              if (!Number.isFinite(cost) || cost < 0) throw new RangeError('Invalid recorded cost');
+              // Older ledgers could contain fractional millionths. Preserve the charge in the
+              // ledger and round the daily usage up when importing it into the budget.
+              amount += usdToUnits(cost) ?? BigInt(Math.ceil(cost * 1_000_000));
             }
           }
-          days.set(day, usd(amount));
+          days.set(day, amount);
         }
         return days.get(day);
       },

@@ -67,6 +67,25 @@ test('the station quota can block its full check while other lanes still buy', a
   assert.match(events(result.runId).find(({ step }) => step === 'station.request').reason, /^quota:/);
 });
 
+test('default Fleet daily stores keep fixture purchases out of the testnet budget', async (t) => {
+  const previous = process.env;
+  process.env = { ...previous, BUDGET_PER_DAY_USD: '0.02', TELEGRAPH_API_KEY: fixtureKey };
+  t.after(() => { process.env = previous; });
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('No real fetch may run'));
+  const { run, calls } = setup(t, only(balanced(), ['rover']), { daySpendStore: undefined });
+  const fixture = await run({ fetchImpl: undefined });
+  assert.equal(fixture.budget.spentUsd, 0.02);
+  const liveMock = await run({ mode: 'testnet' });
+  assert.equal(liveMock.budget.spentUsd, 0.02);
+  assert.equal(calls.filter(({ method }) => method === 'POST').length, 2);
+  for (const mode of ['fixture', 'testnet']) {
+    const capped = await run({ mode });
+    assert.equal(capped.machines[0].router.code, 'per_day');
+    assert.equal(capped.budget.spentUsd, 0);
+  }
+  assert.equal(calls.filter(({ method }) => method === 'POST').length, 2);
+});
+
 test('three real forks share a single budget and never receive TELEGRAPH_API_KEY', async (t) => {
   const previous = process.env.TELEGRAPH_API_KEY;
   process.env.TELEGRAPH_API_KEY = fixtureKey;
@@ -148,6 +167,58 @@ test('402 fails closed, costs zero and never appears in the receipts', async (t)
   assert.equal(events(result.runId).filter(({ kind, costUsd }) => kind === 'payment_required' && costUsd === 0).length, 2);
 });
 
+test('a lost purchase response halts Fleet purchases for all later machines', async (t) => {
+  const { run, events, fetchImpl } = setup(t, balanced());
+  let posts = 0;
+  const result = await run({
+    fetchImpl(url, init) {
+      if (init.method === 'GET') return fetchImpl(url, init);
+      posts++;
+      throw new Error('connection lost');
+    },
+  });
+  assert.equal(posts, 1);
+  assert.equal(result.budget.spentUsd, 0);
+  assert.equal(result.budget.remainingUsd, 0.09);
+  assert.equal(result.machines[0].action, result.machines[0].request.safeAction);
+  assert.deepEqual(result.machines.slice(1).map(({ router }) => router.code), ['charge_unknown', 'charge_unknown']);
+  assert.equal(events(result.runId).find(({ step }) => step === 'rover.minerAsk').reservedUsd, 0.01);
+});
+
+test('Fleet keeps the safe action when a paid route answer is pending verification', async (t) => {
+  const { run, fetchImpl } = setup(t, only(balanced(), ['rover']));
+  const result = await run({
+    async fetchImpl(url, init) {
+      const response = await fetchImpl(url, init);
+      if (!url.endsWith('/route-a')) return response;
+      return Response.json({ ...await response.json(), signal_hash: null, fulfillment: null });
+    },
+  });
+  assert.equal(result.budget.spentUsd, 0.02);
+  assert.equal(result.machines[0].action, result.machines[0].request.safeAction);
+  assert.equal(result.machines[0].router.code, 'pending_verification');
+  assert.equal(result.receipts[0].fieldStatus, 'pending_verification');
+  assert.equal(result.receipts[0].value, null);
+});
+
+test('Fleet reports and records a one-unit overbid and stops later purchases', async (t) => {
+  const { run, fetchImpl, calls, events } = setup(t, balanced());
+  const result = await run({
+    async fetchImpl(url, init) {
+      const response = await fetchImpl(url, init);
+      if (init.method !== 'POST') return response;
+      return Response.json({ ...await response.json(), cost_usd: 0.010001 });
+    },
+  });
+  assert.equal(calls.filter(({ method }) => method === 'POST').length, 1);
+  assert.equal(result.budget.spentUsd, 0.010001);
+  assert.equal(result.machines[0].router.code, 'charge_exceeded');
+  assert.equal(result.machines[0].action, result.machines[0].request.safeAction);
+  assert.equal(result.receipts[0].value, null);
+  assert.equal(result.machines[1].router.code, 'provider_limit');
+  assert.equal(events(result.runId).find(({ step }) => step === 'rover.minerAsk').costUsd, 0.010001);
+});
+
 test('weather schema maps the public site to a current parameter and uses typed Fahrenheit answers', async (t) => {
   const input = only(balanced(), ['drone']);
   const { run, fetchImpl } = setup(t, input);
@@ -203,7 +274,8 @@ test('the saved run and receipt signals can be read back from the core ledger', 
     fetchImpl: async (url, { headers }) => {
       assert.equal(headers.Authorization, undefined);
       assert.match(url, /\/engine\/v1\/signal\/fixture-route-[ab]$/);
-      return Response.json({ fixture: true });
+      const hash = url.split('/').at(-1);
+      return Response.json({ hash, receipt_hash: hash.replace('fixture-', 'receipt-') });
     },
   }));
   assert.deepEqual(verified.map(({ status }) => status), ['verified', 'verified']);

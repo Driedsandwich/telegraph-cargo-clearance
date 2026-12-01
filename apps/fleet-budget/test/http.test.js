@@ -12,8 +12,8 @@ import { handleRequest } from '../server.js';
 
 const example = JSON.parse(readFileSync(new URL('../examples/tight-budget.json', import.meta.url)));
 
-async function request(handler, method, url, { parsed, raw } = {}) {
-  const req = Object.assign(Readable.from(raw === undefined ? [] : [Buffer.from(raw)]), { method, url, body: parsed });
+async function request(handler, method, url, { parsed, raw, headers = {} } = {}) {
+  const req = Object.assign(Readable.from(raw === undefined ? [] : [Buffer.from(raw)]), { method, url, body: parsed, headers });
   const response = { headers: {} };
   await handler(req, {
     setHeader(name, value) { response.headers[name] = value; },
@@ -22,6 +22,29 @@ async function request(handler, method, url, { parsed, raw } = {}) {
   });
   return response;
 }
+
+test('Fleet applies the optional run token to local and serverless POSTs', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fleet-run-token-'));
+  const previous = process.env;
+  const token = 'fleet-run-token-fixture';
+  process.env = { ...previous, RUN_TOKEN: token, FLEET_LEDGER_DIR: directory, FLEET_MODE: 'fixture' };
+  t.after(() => {
+    process.env = previous;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('No real fetch may run'));
+  for (const handler of [handleRequest, vercel]) {
+    for (const provided of [undefined, 'incorrect']) {
+      const rejected = await request(handler, 'POST', '/api/run', { raw: '{', headers: { 'x-run-token': provided } });
+      assert.equal(rejected.code, 401);
+      assert.equal(rejected.body.includes(token), false);
+    }
+    const accepted = await request(handler, 'POST', '/api/run', { parsed: example, headers: { 'x-run-token': token } });
+    assert.equal(accepted.code, 200);
+    assert.equal(JSON.parse(accepted.body).mode, 'fixture');
+  }
+  assert.equal((await request(handleRequest, 'GET', '/api/config')).code, 200);
+});
 
 test('HTTP server serves the console and round-trips a completed run, and Vercel uses the same contract', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'fleet-http-'));
@@ -119,6 +142,28 @@ test('HTTP config and run honor the credential-based default, explicit overrides
 test('the server rejects malformed or oversized streamed JSON', async () => {
   assert.equal((await request(handleRequest, 'POST', '/api/run', { raw: '{' })).code, 400);
   assert.equal((await request(handleRequest, 'POST', '/api/run', { raw: 'x'.repeat(17 * 1024) })).code, 400);
+});
+
+test('Fleet rejects invalid original caps in config and before any run purchase', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fleet-invalid-cap-'));
+  const previous = process.env;
+  process.env = { ...previous, FLEET_LEDGER_DIR: directory, FLEET_MODE: 'testnet',
+    TELEGRAPH_API_KEY: 'fake-fleet-cap-key' };
+  t.after(() => {
+    process.env = previous;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => assert.fail('Invalid cap must block fetch'));
+  for (const invalid of ['Infinity', '0x10', '1e-2', '0.3000001']) {
+    process.env.BUDGET_PER_RUN_USD = invalid;
+    for (const handler of [handleRequest, config]) {
+      assert.equal((await request(handler, 'GET', '/api/config')).code, 500);
+    }
+    for (const handler of [handleRequest, vercel]) {
+      assert.equal((await request(handler, 'POST', '/api/run', { parsed: example })).code, 500);
+    }
+  }
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('console discloses mode and effective cap and identifies fixture, live and failed results', async () => {

@@ -1,6 +1,8 @@
+import { decimalUsdToUnits, unitsToUsd, usdToUnits } from './money.js';
+
 /** @typedef {{ perRunUsd?: number, perCallUsd?: number, perDayUsd?: number }} Caps */
-/** @typedef {Pick<Map<string, number>, 'get' | 'set'>} DaySpendStore */
-/** @typedef {{ allowed: boolean, reason: 'invalid_estimate' | 'per_call' | 'per_run' | 'per_day' | null }} Decision */
+/** @typedef {Pick<Map<string, number | bigint>, 'get' | 'set'>} DaySpendStore */
+/** @typedef {{ allowed: boolean, reason: 'invalid_estimate' | 'per_call' | 'per_run' | 'per_day' | 'charge_unknown' | 'provider_limit' | null }} Decision */
 
 const defaultDaySpend = new Map();
 const stores = new WeakMap();
@@ -24,8 +26,9 @@ export function withBudgetLock(budget, operation) {
 function cap(value, envName, fallback) {
   const fromEnv = process.env[envName]?.trim();
   const amount = value ?? (fromEnv ? Number(fromEnv) : fallback);
-  if (!Number.isFinite(amount) || amount < 0) {
-    throw new RangeError(`${envName} must be a finite, nonnegative number`);
+  const units = usdToUnits(amount);
+  if (units === null || (value == null && fromEnv && decimalUsdToUnits(fromEnv) !== units)) {
+    throw new RangeError(`${envName} must be a nonnegative decimal USD amount with up to six decimal places in the supported range`);
   }
   return amount;
 }
@@ -34,49 +37,89 @@ function utcDay() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function addUsd(left, right) {
-  // Remove floating-point noise when adding decimal USD amounts.
-  return Number((left + right).toPrecision(15));
+export function configuredBudgetCaps({ perRunUsd, perCallUsd, perDayUsd } = {}) {
+  return {
+    perRunUsd: cap(perRunUsd, 'BUDGET_PER_RUN_USD', 0.30),
+    perCallUsd: cap(perCallUsd, 'BUDGET_PER_CALL_USD', 0.03),
+    perDayUsd: cap(perDayUsd, 'BUDGET_PER_DAY_USD', 2),
+  };
 }
 
 export class Budget {
   #store;
-  #runSpend = 0;
-  #perRunUsd;
-  #perCallUsd;
-  #perDayUsd;
+  #runSpend = 0n;
+  #stopReason = null;
+  #perRunUnits;
+  #perCallUnits;
+  #perDayUnits;
 
   /** @param {Caps} [caps] @param {DaySpendStore} [daySpendStore] */
-  constructor({ perRunUsd, perCallUsd, perDayUsd } = {}, daySpendStore = defaultDaySpend) {
-    this.#perRunUsd = cap(perRunUsd, 'BUDGET_PER_RUN_USD', 0.30);
-    this.#perCallUsd = cap(perCallUsd, 'BUDGET_PER_CALL_USD', 0.03);
-    this.#perDayUsd = cap(perDayUsd, 'BUDGET_PER_DAY_USD', 2.00);
+  constructor(caps, daySpendStore = defaultDaySpend) {
+    const { perRunUsd, perCallUsd, perDayUsd } = configuredBudgetCaps(caps);
+    this.#perRunUnits = usdToUnits(perRunUsd);
+    this.#perCallUnits = usdToUnits(perCallUsd);
+    this.#perDayUnits = usdToUnits(perDayUsd);
     this.#store = daySpendStore;
     stores.set(this, daySpendStore);
   }
 
+  get stopReason() {
+    return this.#stopReason;
+  }
+
+  get remainingRunUsd() {
+    const remaining = this.#perRunUnits - this.#runSpend;
+    return remaining > 0n ? unitsToUsd(remaining) : 0;
+  }
+
+  #dayUnits(day) {
+    const amount = this.#store.get(day) ?? 0;
+    const units = typeof amount === 'bigint' ? amount : usdToUnits(amount);
+    if (units === null || units < 0n) throw new RangeError('Invalid daily spend');
+    return units;
+  }
+
+  stopPurchases(reason) {
+    this.#stopReason = reason;
+  }
+
+  reserveUnknownCharge(bidUsd) {
+    this.record(bidUsd);
+    this.stopPurchases('charge_unknown');
+  }
+
   /** @param {number} estimateUsd @returns {Decision} */
   canSpend(estimateUsd) {
-    if (!Number.isFinite(estimateUsd) || estimateUsd < 0) {
+    if (this.#stopReason) return { allowed: false, reason: this.#stopReason };
+    const estimate = usdToUnits(estimateUsd);
+    if (estimate === null) {
       return { allowed: false, reason: 'invalid_estimate' };
     }
-    if (estimateUsd > this.#perCallUsd) return { allowed: false, reason: 'per_call' };
-    if (addUsd(this.#runSpend, estimateUsd) > this.#perRunUsd) {
+    if (estimate > this.#perCallUnits) return { allowed: false, reason: 'per_call' };
+    if (this.#runSpend + estimate > this.#perRunUnits) {
       return { allowed: false, reason: 'per_run' };
     }
-    if (addUsd(this.#store.get(utcDay()) ?? 0, estimateUsd) > this.#perDayUsd) {
+    if (this.#dayUnits(utcDay()) + estimate > this.#perDayUnits) {
       return { allowed: false, reason: 'per_day' };
     }
     return { allowed: true, reason: null };
   }
 
+  /** Check the reported cost against the same limits before accounting for it. */
+  chargeViolation(costUsd, bidUsd) {
+    return this.canSpend(costUsd).reason ?? (usdToUnits(costUsd) > usdToUnits(bidUsd) ? 'provider_limit' : null);
+  }
+
   /** @param {number} costUsd */
   record(costUsd) {
-    if (!Number.isFinite(costUsd) || costUsd < 0) {
-      throw new RangeError('costUsd must be a finite, nonnegative number');
+    const cost = usdToUnits(costUsd);
+    if (cost === null) {
+      throw new RangeError('costUsd must be a nonnegative USD amount in whole millionths');
     }
     const day = utcDay();
-    this.#store.set(day, addUsd(this.#store.get(day) ?? 0, costUsd));
-    this.#runSpend = addUsd(this.#runSpend, costUsd);
+    const total = this.#dayUnits(day) + cost;
+    const totalUsd = unitsToUsd(total);
+    this.#store.set(day, usdToUnits(totalUsd) === total ? totalUsd : total);
+    this.#runSpend += cost;
   }
 }

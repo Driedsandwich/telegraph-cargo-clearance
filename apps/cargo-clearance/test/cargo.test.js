@@ -57,7 +57,10 @@ function harness(t, answer, { minerCount = 5, discovery } = {}) {
     if (request.method === 'GET') {
       assert.equal(request.headers.Authorization, undefined);
       reads.push(path);
-      if (path.startsWith('/engine/v1/signal/')) return Response.json({ hash: path.split('/').at(-1) });
+      if (path.startsWith('/engine/v1/signal/')) {
+        const hash = path.split('/').at(-1);
+        return Response.json({ hash, receipt_hash: hash.replace('signal', 'receipt') });
+      }
       const intent = path.split('/').at(-2);
       return discovery?.(intent) ?? Response.json({
         miners: Array.from({ length: minerCount }, (_, i) => ({ id: `m${i + 1}` })),
@@ -238,6 +241,33 @@ test('a 402 is a failed attempt with no purchase, charge or receipt', async (t) 
   assert.deepEqual(row.receiptHashes, []);
 });
 
+test('a charge above the bid stops later Cargo checks and is charged in full', async (t) => {
+  const { run, asks, journal } = harness(t, (ask) => paid(ask, { matched: true }, { cost_usd: 0.02 }));
+  const result = await run();
+  assert.equal(asks.length, 1);
+  assert.equal(result.decision, 'HOLD');
+  assert.equal(result.economics.totalCostTestUsdc, 0.02);
+  assert.equal(result.checks[0].evidence[0].failure, 'charge_exceeded');
+  assert.equal(result.checks[0].evidence[0].value, null);
+  assert.equal(result.checks[1].evidence[0].budgetReason, 'provider_limit');
+  assert.match(journal(result.runId), /"costUsd":0.02/);
+});
+
+test('Cargo holds answers that are missing receipt or signal evidence', async (t) => {
+  const { run, options } = harness(t, (ask) => {
+    if (ask.index === 1) return paid(ask, { matched: false }, { signal_hash: null, fulfillment: null });
+    if (ask.index === 2) return paid(ask, { matched: false }, { fulfillment: { payments: { malformed: true } } });
+  });
+  const result = await run();
+  assert.equal(result.decision, 'HOLD');
+  assert.equal(result.economics.totalCostTestUsdc, 0.05);
+  assert.deepEqual(result.checks[0].evidence.map(({ fieldStatus }) => fieldStatus),
+    ['pending_verification', 'pending_verification', 'ok']);
+  const rows = await new Ledger(options.ledgerDir).verifyRun(result.runId, new Telegraph(options));
+  assert.deepEqual(rows.map(({ status }) => status),
+    ['pending_verification', 'pending_verification', 'verified', 'verified', 'verified']);
+});
+
 test('a shortage of distinct miners or failed discovery produces a named HOLD', async (t) => {
   const { run, asks } = harness(t, undefined, {
     minerCount: 2,
@@ -250,9 +280,9 @@ test('a shortage of distinct miners or failed discovery produces a named HOLD', 
   assert.match(result.checks[1].reason, /discovery failed/i);
 });
 
-async function request(listener, { url = '/api/run', method = 'POST', body, raw } = {}) {
+async function request(listener, { url = '/api/run', method = 'POST', body, raw, headers } = {}) {
   const req = Readable.from(raw === undefined ? [] : [Buffer.from(raw)]);
-  Object.assign(req, { url, method, headers: { 'content-type': 'application/json' }, body });
+  Object.assign(req, { url, method, headers: { 'content-type': 'application/json', ...headers }, body });
   const response = { headers: {} };
   const res = {
     setHeader(name, value) { response.headers[name] = value; },
@@ -262,6 +292,34 @@ async function request(listener, { url = '/api/run', method = 'POST', body, raw 
   await listener(req, res);
   return response;
 }
+
+test('Cargo requires a matching run token on local and serverless purchase POSTs when configured', async (t) => {
+  const { asks, options } = harness(t);
+  const local = createCargoServer(options).listeners('request')[0];
+  setEnv(t, 'CARGO_LEDGER_DIR', options.ledgerDir);
+  const token = 'cargo-run-token-fixture';
+  setEnv(t, 'RUN_TOKEN', token);
+  t.mock.method(globalThis, 'fetch', options.fetchImpl);
+  for (const handler of [local, serverlessRun]) {
+    for (const provided of [undefined, 'wrong']) {
+      const rejected = await request(handler, { raw: '{', headers: { 'x-run-token': provided } });
+      assert.equal(rejected.status, 401);
+      assert.equal(rejected.text.includes(token), false);
+    }
+  }
+  assert.equal(asks.length, 0);
+  const accepted = await request(local, { body: ticket, headers: { 'x-run-token': token } });
+  assert.equal(accepted.status, 200);
+  assert.equal(asks.length, 5);
+  const validRefusal = await request(serverlessRun, {
+    body: fixture('zero-tons'), headers: { 'x-run-token': token },
+  });
+  assert.equal(validRefusal.status, 422);
+  process.env.RUN_TOKEN = '';
+  assert.equal((await request(local, { body: ticket, headers: { 'x-run-token': '' } })).status, 401);
+  delete process.env.RUN_TOKEN;
+  assert.equal((await request(local, { body: fixture('zero-tons') })).status, 422);
+});
 
 test('HTTP POST and GET return a matching saved run with no API key in JSON or the ledger', async (t) => {
   const { options, journal } = harness(t, (ask) => {
@@ -340,13 +398,13 @@ test('the Vercel handler delegates a valid ticket and stores the same completed 
 
 test('an unsupported corridor value remains a paid but unusable answer', async (t) => {
   const { run } = harness(t, (ask) => ask.index === 4
-    ? paid(ask, { outcome: 'maybe' }, { fulfillment: { payments: { malformed: true } } }) : undefined);
+    ? paid(ask, { outcome: 'maybe' }) : undefined);
   const result = await run();
   assert.equal(result.decision, 'HOLD');
   assert.equal(result.checks[1].verdict, 'UNKNOWN');
   assert.equal(result.checks[1].evidence[0].fieldStatus, 'invalid_value');
   assert.equal(result.checks[1].evidence[0].purchased, true);
-  assert.deepEqual(result.checks[1].evidence[0].receiptHashes, []);
+  assert.deepEqual(result.checks[1].evidence[0].receiptHashes, ['0xreceipt-4']);
   assert.equal(result.economics.totalCostTestUsdc, 0.05);
 });
 

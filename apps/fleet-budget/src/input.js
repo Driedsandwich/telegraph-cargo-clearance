@@ -1,3 +1,4 @@
+import { usdToUnits } from '../../../packages/core/src/money.js';
 import { MACHINES } from './machines.js';
 
 export class InputError extends Error {}
@@ -18,8 +19,7 @@ function shape(value, keys, path) {
 }
 
 function money(value, path) {
-  if (!Number.isFinite(value) || value < 0 || value > 1_000_000
-      || Math.round(value * 1_000_000) / 1_000_000 !== value) {
+  if (usdToUnits(value) === null || value > 1_000_000) {
     throw new InputError(`${path} must be between 0 and 1,000,000 USD with up to six decimal places.`);
   }
   return value;

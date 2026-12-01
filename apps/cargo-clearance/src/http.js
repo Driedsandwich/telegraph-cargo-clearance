@@ -1,3 +1,4 @@
+import { matchesRunToken } from '../../../packages/core/src/run_token.js';
 import { runCargo } from './run.js';
 
 const bodyLimit = 16 * 1024;
@@ -64,6 +65,10 @@ export async function handleRun(req, res, options) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     sendJson(res, 405, { error: 'method_not_allowed', message: 'Use POST for this route.' });
+    return;
+  }
+  if (!matchesRunToken(req.headers?.['x-run-token'])) {
+    sendJson(res, 401, { error: 'unauthorized', message: 'A valid X-Run-Token is required.' });
     return;
   }
 

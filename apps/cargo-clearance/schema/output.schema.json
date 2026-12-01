@@ -68,7 +68,7 @@
         "matches": { "type": ["string", "null"] },
         "purchased": { "type": "boolean" },
         "failure": { "type": ["string", "null"] },
-        "budgetReason": { "enum": [null, "invalid_estimate", "per_call", "per_run", "per_day"] },
+        "budgetReason": { "enum": [null, "invalid_estimate", "per_call", "per_run", "per_day", "charge_unknown", "provider_limit"] },
         "costTestUsdc": { "type": "number", "minimum": 0 },
         "signalHash": { "type": ["string", "null"] },
         "signalUrl": { "type": ["string", "null"], "format": "uri" },

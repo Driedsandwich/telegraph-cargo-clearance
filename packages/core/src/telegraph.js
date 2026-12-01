@@ -1,3 +1,5 @@
+import { usdToUnits } from './money.js';
+
 /**
  * @typedef {string | number} MinerId
  * @typedef {Record<string, unknown>} Params
@@ -7,7 +9,8 @@
  * @typedef {{ effectiveBalance: string, escrowBalance: string, unbilled: string }} EscrowBalance
  * @typedef {{ miner: MinerId, intent: string, amount_uusdc: number, receipt_hash: string }} Payment
  * @typedef {'bad_request' | 'payment_required' | 'forbidden' | 'busy' | 'rate_limited' | 'server' | 'timeout' | 'network'} ErrorKind
- * @typedef {{ ok: false, kind: ErrorKind, status: number | null, message: string }} Failure
+ * @typedef {{ ok: false, kind: ErrorKind, status: number | null, message: string,
+ *   chargeStatus?: 'unpaid' | 'unknown', reportedCostUsd?: number }} Failure
  * @typedef {{
  *   ok: true, minerId: MinerId, intent: string, result: unknown, resultShape: string,
  *   fieldStatus: Record<string, string>, costUsd: number, signalHash: string,
@@ -152,20 +155,27 @@ export class Telegraph {
   }
 
   async #request(base, path, { authorized = false, body } = {}) {
+    const paid = body !== undefined;
+    const fail = (kind, status, message, unpaid = status === 402) => ({
+      ...this.#failure(kind, status, message),
+      ...(paid ? { chargeStatus: unpaid ? 'unpaid' : 'unknown' } : {}),
+    });
     const headers = { Accept: 'application/json' };
     if (authorized) {
-      if (!this.#apiKey) return this.#failure('forbidden', null, 'TELEGRAPH_API_KEY is required');
+      if (!this.#apiKey) return fail('forbidden', null, 'TELEGRAPH_API_KEY is required', true);
       headers.Authorization = `Bearer ${this.#apiKey}`;
     }
 
-    const paid = body !== undefined;
     let encodedBody;
     if (paid) {
+      if (body.maxSpendUsd !== undefined && usdToUnits(body.maxSpendUsd) === null) {
+        return fail('bad_request', null, 'maxSpendUsd must be a nonnegative USD amount in whole millionths', true);
+      }
       headers['Content-Type'] = 'application/json';
       try {
         encodedBody = JSON.stringify(body);
       } catch (error) {
-        return this.#failure('bad_request', null, errorMessage(error, 'Could not encode request'));
+        return fail('bad_request', null, errorMessage(error, 'Could not encode request'), true);
       }
     }
 
@@ -193,13 +203,15 @@ export class Telegraph {
         });
         if (!response.ok) {
           const message = await responseMessage(response);
-          return this.#failure(httpKind(response.status), response.status, message ?? `HTTP ${response.status}`);
+          return fail(httpKind(response.status), response.status, message ?? `HTTP ${response.status}`);
         }
 
         const data = await response.json();
         if (!paid) return this.#redact(data);
-        if (!Number.isFinite(data?.cost_usd) || data.cost_usd < 0) {
-          return this.#failure('server', response.status, 'Paid response has an invalid cost_usd');
+        if (usdToUnits(data?.cost_usd) === null) {
+          const failure = fail('server', response.status, 'Paid response has an invalid cost_usd');
+          return Number.isFinite(data?.cost_usd) && data.cost_usd >= 0
+            ? { ...failure, reportedCostUsd: data.cost_usd } : failure;
         }
         return this.#redact({
           ok: true,
@@ -221,14 +233,14 @@ export class Telegraph {
       } catch (error) {
         const status = response?.status ?? null;
         if (response && !response.ok) {
-          return this.#failure(httpKind(status), status, `HTTP ${status}`);
+          return fail(httpKind(status), status, `HTTP ${status}`);
         }
         if (timedOut || error?.name === 'TimeoutError') {
-          return this.#failure('timeout', status, 'Request timed out');
+          return fail('timeout', status, 'Request timed out');
         }
-        if (!response && attempt === 0) continue;
+        if (!paid && !response && attempt === 0) continue;
         const kind = response ? 'server' : 'network';
-        return this.#failure(kind, status, errorMessage(error, 'Request failed'));
+        return fail(kind, status, errorMessage(error, 'Request failed'));
       } finally {
         clearTimeout(timer);
       }

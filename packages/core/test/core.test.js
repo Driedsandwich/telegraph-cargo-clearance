@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { closeSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Budget } from '../src/budget.js';
+import { fileURLToPath } from 'node:url';
+import { Budget, configuredBudgetCaps } from '../src/budget.js';
 import { crossCheck } from '../src/crosscheck.js';
 import { Ledger } from '../src/ledger.js';
 import { pickMiners } from '../src/pick_miners.js';
@@ -48,7 +51,7 @@ function newRun(t) {
   const runsDir = join(dir, 'runs');
   const readFiles = () => readdirSync(runsDir).map((file) => readFileSync(join(runsDir, file), 'utf8'));
   const readLines = () => readFiles()[0].trimEnd().split('\n').map((line) => JSON.parse(line));
-  return { ledger, readFiles, readLines };
+  return { dir, ledger, readFiles, readLines };
 }
 
 async function check(t, respond, minerIds, options = {}) {
@@ -121,7 +124,7 @@ test('402 is a failed event and leaves the run and day budgets untouched', async
   const paymentRequired = () => Response.json({ error: 'low escrow' }, { status: 402 });
   const { telegraph } = mockClient(paymentRequired);
   assert.deepEqual(await telegraph.minerAsk('p1', { intent, params }), {
-    ok: false, kind: 'payment_required', status: 402, message: 'low escrow',
+    ok: false, kind: 'payment_required', status: 402, message: 'low escrow', chargeStatus: 'unpaid',
   });
   const { result, readLines, calls } = await check(t, paymentRequired, ['p1'], { budget });
   assert.equal(calls.length, 1);
@@ -156,6 +159,56 @@ test('run caps and shared UTC day caps apply to recorded costs', () => {
   const nextRun = new Budget(limits, store);
   assert.equal(nextRun.canSpend(0.01).allowed, true);
   assert.deepEqual(nextRun.canSpend(0.02), { allowed: false, reason: 'per_day' });
+});
+
+test('budget caps, bids and charges use whole millionths of a dollar', async (t) => {
+  for (const cap of ['perCallUsd', 'perRunUsd', 'perDayUsd']) {
+    const budget = new Budget({ ...caps, [cap]: 0.03 }, new Map());
+    assert.equal(budget.canSpend(0.03).allowed, true);
+    assert.equal(budget.canSpend(0.030001).allowed, false);
+    assert.deepEqual(budget.canSpend(0.03000000000000001), { allowed: false, reason: 'invalid_estimate' });
+    assert.throws(() => budget.record(0.03000000000000001), RangeError);
+  }
+  const budget = new Budget({ ...caps, perRunUsd: 0.03, perDayUsd: 0.03 }, new Map());
+  budget.record(0.01);
+  assert.equal(budget.canSpend(0.02).allowed, true);
+  assert.equal(budget.canSpend(0.020001).reason, 'per_run');
+  const { result, readLines, calls } = await check(t, (call, index) => paid('p1', { price_usd: 100 },
+    { cost_usd: index === 1 ? 0.01000000000000001 : 0.01 }), ['p1', 'p2']);
+  assert.equal(calls.length, 1);
+  assert.equal(result.totalCostUsd, 0);
+  assert.equal(readLines()[1].kind, 'charge_unknown');
+  assert.equal(readLines()[1].reservedUsd, 0.01);
+  assert.equal(readLines()[1].reportedCostUsd, 0.01000000000000001);
+  const direct = mockClient(() => assert.fail('Invalid bids must not be sent'));
+  const rejected = await direct.telegraph.routedAsk({ intent, maxSpendUsd: 0.0100001 });
+  assert.equal(rejected.chargeStatus, 'unpaid');
+  assert.equal(rejected.kind, 'bad_request');
+  assert.equal(direct.calls.length, 0);
+});
+
+test('all budget environment overrides require plain decimal USD', (t) => {
+  for (const [variable, cap, fallback] of [
+    ['BUDGET_PER_RUN_USD', 'perRunUsd', 0.30],
+    ['BUDGET_PER_CALL_USD', 'perCallUsd', 0.03],
+    ['BUDGET_PER_DAY_USD', 'perDayUsd', 2],
+  ]) {
+    const previous = process.env[variable];
+    t.after(() => {
+      if (previous === undefined) delete process.env[variable];
+      else process.env[variable] = previous;
+    });
+    for (const invalid of ['0x10', '1e-2', 'Infinity', 'NaN', '-1', '0.0300001', '+1']) {
+      process.env[variable] = invalid;
+      assert.throws(() => configuredBudgetCaps(), { name: 'RangeError', message: new RegExp(variable) });
+    }
+    process.env[variable] = ' .032145 ';
+    assert.equal(configuredBudgetCaps()[cap], 0.032145);
+    process.env[variable] = '0';
+    assert.equal(configuredBudgetCaps()[cap], 0);
+    process.env[variable] = '  ';
+    assert.equal(configuredBudgetCaps()[cap], fallback);
+  }
 });
 
 test('concurrent cross-checks sharing a day budget wait for the first charge', async (t) => {
@@ -260,21 +313,30 @@ test('the key is redacted from errors, returned data, thrown pick errors and all
   for (const contents of [...denied.readFiles(), ...echoed.readFiles()]) {
     assert.ok(!contents.includes(apiKey));
   }
-  assert.equal(denied.readLines()[1].kind, 'forbidden');
+  assert.equal(denied.readLines()[1].reason, 'forbidden');
   assert.equal(echoed.readLines()[1].resultExcerpt.length, 300);
 });
 
-test('a pre-response network error retries once and an HTTP 500 never retries', async () => {
+test('a pre-response network error retries a GET once and never retries paid POSTs', async () => {
   const recovered = mockClient((call, index) => {
     if (index === 1) throw new Error('connection reset');
-    return paid('p1', { price_usd: 100 });
+    return Response.json({ hash: 'p1' });
   });
-  assert.equal((await recovered.telegraph.minerAsk('p1', { intent, params })).ok, true);
+  assert.deepEqual(await recovered.telegraph.getSignal('p1'), { hash: 'p1' });
   assert.equal(recovered.calls.length, 2);
+
+  for (const method of ['minerAsk', 'routedAsk']) {
+    const { telegraph, calls } = mockClient(() => { throw new Error('connection reset'); });
+    const args = method === 'minerAsk' ? ['p1', { intent }] : [{ intent }];
+    const failure = await telegraph[method](...args);
+    assert.equal(failure.chargeStatus, 'unknown');
+    assert.equal(failure.kind, 'network');
+    assert.equal(calls.length, 1);
+  }
 
   const unavailable = mockClient(() => Response.json({ message: 'oops' }, { status: 500 }));
   assert.deepEqual(await unavailable.telegraph.routedAsk({ intent }), {
-    ok: false, kind: 'server', status: 500, message: 'oops',
+    ok: false, kind: 'server', status: 500, message: 'oops', chargeStatus: 'unknown',
   });
   assert.equal(unavailable.calls.length, 1);
 
@@ -291,13 +353,13 @@ test('HTTP errors, a request timeout and a bad response body do not retry', asyn
   for (const [status, kind] of kinds) {
     const { telegraph, calls } = mockClient(() => new Response('try later', { status }));
     assert.deepEqual(await telegraph.minerAsk('p1', { intent }), {
-      ok: false, kind, status, message: 'try later',
+      ok: false, kind, status, message: 'try later', chargeStatus: 'unknown',
     });
     assert.equal(calls.length, 1);
   }
   const hanging = mockClient(() => new Promise(() => {}), { timeoutMs: 10 });
   assert.deepEqual(await hanging.telegraph.routedAsk({ intent }), {
-    ok: false, kind: 'timeout', status: null, message: 'Request timed out',
+    ok: false, kind: 'timeout', status: null, message: 'Request timed out', chargeStatus: 'unknown',
   });
   assert.equal(hanging.calls.length, 1);
   assert.equal(hanging.calls[0].signal.aborted, true);
@@ -306,28 +368,143 @@ test('HTTP errors, a request timeout and a bad response body do not retry', asyn
   const malformed = await invalid.telegraph.routedAsk({ intent });
   assert.equal(malformed.ok, false);
   assert.equal(malformed.status, 200);
+  assert.equal(malformed.chargeStatus, 'unknown');
   assert.equal(invalid.calls.length, 1);
+
+  const rejected = mockClient(() => ({
+    ok: false, status: 402, text() { throw new Error('body unavailable'); },
+  }));
+  assert.equal((await rejected.telegraph.routedAsk({ intent })).chargeStatus, 'unpaid');
 });
 
-test('verifyRun reports a found signal and a 404 on their JSONL line numbers', async (t) => {
+test('an unknown charge retains its bid across checks and the shared daily store', async (t) => {
+  const store = new Map();
+  const limits = { ...caps, perDayUsd: 0.01 };
+  const budget = new Budget(limits, store);
+  const respond = () => paid('p1', { price_usd: 100 }, { cost_usd: null });
+  const first = await check(t, respond, ['p1', 'p2'], { budget });
+  assert.equal(first.calls.length, 1);
+  assert.equal(first.result.totalCostUsd, 0);
+  assert.equal(first.readLines()[1].kind, 'charge_unknown');
+  assert.equal(first.readLines()[1].reservedUsd, 0.01);
+  assert.equal(first.readLines()[2].reason, 'charge_unknown');
+  assert.equal((await check(t, respond, ['p3'], { budget })).calls.length, 0);
+  const next = await check(t, respond, ['p4'], { budget: new Budget(limits, store) });
+  assert.equal(next.calls.length, 0);
+  assert.equal(next.readLines()[1].reason, 'per_day');
+});
+
+test('a charge above a cap or bid is recorded in full and discarded from comparison', async (t) => {
+  for (const [field, reason] of [
+    ['perCallUsd', 'per_call'], ['perRunUsd', 'per_run'], ['perDayUsd', 'per_day'], [null, 'provider_limit'],
+  ]) {
+    const budget = new Budget(field ? { ...caps, [field]: 0.01 } : caps, new Map());
+    const { result, calls, readLines } = await check(t,
+      () => paid('p1', { price_usd: 100 }, { cost_usd: 0.02 }),
+      ['p1', 'p2'], { budget, minAnswers: 1 });
+    assert.equal(calls.length, 1);
+    assert.equal(result.totalCostUsd, 0.02);
+    assert.equal(readLines()[1].costUsd, 0.02);
+    assert.equal(readLines()[1].reason, reason);
+    assert.equal(readLines()[2].reason, 'provider_limit');
+    assert.equal(result.fields.price_usd.verdict, 'UNKNOWN');
+    assert.equal(result.fields.price_usd.value, null);
+  }
+});
+
+test('verifyRun requires the matching signal and full receipt hash set', async (t) => {
   const { ledger, readFiles } = newRun(t);
-  const event = { step: 'minerAsk', intent, params, minerId: 'p1', ok: true };
+  const event = { step: 'minerAsk', intent, params, minerId: 'p1', ok: true, receiptHashes: ['r1', 'r2'] };
   ledger.add({ ...event, signalHash: '0xfound' });
   ledger.add({ ...event, signalHash: '0xmissing' });
+  ledger.add({ ...event, signalHash: '0xother' });
+  ledger.add({ ...event, signalHash: '0xpartial' });
+  ledger.add({ ...event, signalHash: '0xnull' });
+  ledger.add({ ...event, signalHash: '0xerror' });
+  ledger.add({ ...event, signalHash: '0xserver' });
+  ledger.add({ ...event, signalHash: '0xno-receipt', receiptHashes: [] });
+  ledger.add({ ...event, signalHash: null });
+  ledger.add({ ...event, kind: 'charge_unknown', ok: false, reservedUsd: 0.01 });
+  ledger.add({ ...event, kind: 'payment_required', ok: false });
   ledger.close({});
   const original = readFiles();
   assert.throws(() => ledger.start('sample', {}), { code: 'EEXIST' });
   assert.deepEqual(readFiles(), original);
-  const { telegraph, calls } = mockClient(({ url }) => (
-    url.endsWith('/0xfound') ? Response.json({ hash: '0xfound' }) : new Response(null, { status: 404 })
-  ));
+  const { telegraph, calls } = mockClient(({ url }) => {
+    const hash = url.split('/').at(-1);
+    const replies = {
+      '0xfound': { hash, fulfillment: { payments: [{ receipt_hash: 'r2' }, { receipt_hash: 'r1' }] } },
+      '0xother': { hash: 'unexpected', receipt_hashes: ['r1', 'r2'] },
+      '0xpartial': { hash, receipt_hash: 'r1' },
+      '0xnull': null,
+      '0xerror': { hash, receipt_hashes: ['r1', 'r2'], error: 'unavailable' },
+    };
+    if (Object.hasOwn(replies, hash)) return Response.json(replies[hash]);
+    return new Response(null, { status: hash === '0xserver' ? 503 : 404 });
+  });
   assert.deepEqual(await ledger.verifyRun('sample', telegraph), [
     { line: 2, signalHash: '0xfound', status: 'verified' },
     { line: 3, signalHash: '0xmissing', status: 'not_found' },
+    { line: 4, signalHash: '0xother', status: 'mismatch' },
+    { line: 5, signalHash: '0xpartial', status: 'mismatch' },
+    { line: 6, signalHash: '0xnull', status: 'mismatch' },
+    { line: 7, signalHash: '0xerror', status: 'mismatch' },
+    { line: 8, signalHash: '0xserver', status: 'error' },
+    { line: 9, signalHash: '0xno-receipt', status: 'pending_verification' },
+    { line: 10, signalHash: null, status: 'pending_verification' },
+    { line: 11, signalHash: null, status: 'pending_verification' },
   ]);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 7);
   assert.ok(calls.every(({ headers }) => headers.Authorization === undefined));
   assert.deepEqual(readFiles(), original);
+});
+
+test('ledger creation uses owner-only permissions even with a permissive umask', { skip: process.platform === 'win32' }, (t) => {
+  const oldUmask = process.umask(0);
+  try {
+    const { dir, ledger } = newRun(t);
+    ledger.add({ step: 'minerAsk', intent, params, minerId: 'p1', ok: false });
+    ledger.close({});
+    const runs = join(dir, 'runs');
+    assert.equal(statSync(runs).mode & 0o777, 0o700);
+    assert.equal(statSync(join(runs, 'sample.jsonl')).mode & 0o777, 0o600);
+  } finally {
+    process.umask(oldUmask);
+  }
+});
+
+test('every CLI exits nonzero when a ledger row cannot be verified', async (t) => {
+  const { dir, ledger } = newRun(t);
+  const event = { step: 'minerAsk', intent, params, minerId: 'p1', ok: true };
+  ledger.add(event);
+  ledger.close({});
+  ledger.start('complete', {});
+  ledger.add({ ...event, signalHash: 'fixture-signal', receiptHashes: ['fixture-receipt'] });
+  ledger.close({});
+  const mock = 'globalThis.fetch = async () => Response.json({ hash: "fixture-signal", receipt_hash: "fixture-receipt" });';
+  const preload = 'data:text/javascript,' + encodeURIComponent(mock);
+  const cwd = fileURLToPath(new URL('../../../', import.meta.url));
+  const env = { ...process.env, CARGO_LEDGER_DIR: dir, CONFIG_BUYER_DATA_DIR: dir, FLEET_LEDGER_DIR: dir };
+  for (const [cli, flag] of [
+    ['apps/cargo-clearance/cli.js', '--verify'],
+    ['apps/config-buyer/cli.js', '--verify-ledger'],
+    ['apps/fleet-budget/src/cli.js', '--verify-ledger'],
+  ]) {
+    for (const [id, code, expected] of [['sample', 1, 'pending_verification'], ['complete', 0, 'verified']]) {
+      const output = join(dir, 'cli-output');
+      const fd = openSync(output, 'w');
+      try {
+        const child = spawn(process.execPath, ['--import', preload, cli, flag, id], {
+          cwd, env, stdio: ['ignore', fd, 'inherit'],
+        });
+        const [status] = await once(child, 'close');
+        assert.equal(status, code, cli);
+        assert.equal(JSON.parse(readFileSync(output, 'utf8'))[0].status, expected);
+      } finally {
+        closeSync(fd);
+      }
+    }
+  }
 });
 
 test('pickMiners is seeded, keeps the leading pair, and explores outside the top three', async () => {

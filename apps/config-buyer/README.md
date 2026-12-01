@@ -1,18 +1,18 @@
 # Config Buyer
 
-Config Buyer buys two Telegraph **testnet** answers to a version-specific Node configuration question and tests allowlisted settings in disposable copies of a sample project. It keeps receipts and reports total test USDC spent per locally verified configuration, including charges from held and failed runs.
+Config Buyer buys two Telegraph **testnet** answers to a version-specific Node configuration question and tests allowlisted settings in disposable copies of a sample project. It records available receipt hashes and reports test USDC spent per locally verified configuration, including confirmed charges from held and failed runs.
 
 **Mission.** Telegraph Hackathon Season II, Apps & Agents, Mission 10, Model Economy.
 
 ## Prerequisites and setup
 
-Use Node.js 22.18 or a later Node 22 release. Run commands from the repository root. There are no npm installs.
+Use Node.js `>=22`. Run commands from the repository root. There are no npm installs.
 
 1. Create an Anjoman account for Telegraph testnet.
 2. Claim test USDC from the testnet faucet and deposit it into your Telegraph testnet escrow.
 3. Create a testnet API key in Anjoman and export it in the shell used to run the app.
 
-   ```sh
+   ```bash
    read -rsp 'Telegraph testnet API key: ' TELEGRAPH_API_KEY
    printf '\n'
    export TELEGRAPH_API_KEY
@@ -34,6 +34,8 @@ Saved ledgers live in `apps/config-buyer/runs/`. Set `CONFIG_BUYER_DATA_DIR` to 
 ## JSON API
 
 Send `POST /api/run` with `Content-Type: application/json` and a body of at most 16 KiB. These are the machine contracts. [Input schema](schema/input.schema.json) · [Output schema](schema/output.schema.json)
+
+Set `RUN_TOKEN` on the server to require a matching `X-Run-Token` header on `POST /api/run`. Unset it to use the default demo behavior.
 
 ```json
 { "taskId": "warning-trace" }
@@ -126,7 +128,7 @@ A HOLD is also HTTP 200. Read `issues` for the input, miner where applicable, an
 | `GET /api/runs` | `{ "leaderboard": {...}, "recentRuns": [...] }` |
 | `GET /api/runs/:id` | A saved run with current leaderboard and recent runs, or 404 |
 
-The Vercel Node handler is `api/run.js` and serves the same POST contract. Use `apps/config-buyer` as the Vercel project root and include repository files outside it so the function has access to `packages/core`. The app declares the Node 22 runtime and includes the catalogue and fixtures in its function bundle. Protect the deployment and its spending endpoint before giving it credentials.
+The Vercel Node handler is `api/run.js` and serves the same POST contract. Use `apps/config-buyer` as the Vercel project root and include repository files outside it so the function has access to `packages/core`. The app declares Node.js `>=22` and includes the catalogue and fixtures in its function bundle. Protect the deployment and its spending endpoint before giving it credentials.
 
 ## Decisions, verification, and costs
 
@@ -142,7 +144,7 @@ The Vercel Node handler is `api/run.js` and serves the same POST contract. Use `
 | Per run | `BUDGET_PER_RUN_USD` | $0.30 |
 | Per UTC day | `BUDGET_PER_DAY_USD` | $2.00 |
 
-Each miner ask bids up to $0.01 in test USDC. The core Budget checks that bid against all caps before the call and records confirmed cost from the response. Live miner prices and availability are unverified. The local process restores its UTC-day spend from ledger purchases, including purchases from interrupted runs.
+Each miner ask bids up to $0.01 in test USDC. Core checks the bid before purchase and records valid reported charges in full. An unknown charge keeps the bid reserved. An above-cap or above-bid response is excluded from the decision. Either case stops later purchases in the run. The UTC-day budget is coordinated within one process and restored from recorded charges and unresolved reservations in its local ledger. Live miner prices and availability are unverified.
 
 ## Verify a run's ledger
 
@@ -150,7 +152,7 @@ Each miner ask bids up to $0.01 in test USDC. The core Budget checks that bid ag
 node apps/config-buyer/cli.js --verify-ledger <runId>
 ```
 
-This invokes the reused core `Ledger.verifyRun` to re-read each recorded testnet signal. The results contain the JSONL line number, signal hash, and `verified`, `not_found`, or `error`. Signal lookup requires network access and confirms signal availability. The local output and decision appear in the ledger's `close` record. The UI links to each signal and shows its recorded receipt hashes.
+The CLI reports each eligible ledger line and its signal lookup status. A line is `verified` when the returned signal and receipt hashes match the ledger. Pending, mismatched or unavailable evidence gives exit code 1. The check covers reported hashes.
 
 ## Tests and limitations
 

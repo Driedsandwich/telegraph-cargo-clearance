@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Budget } from '../../../packages/core/src/budget.js';
 import { crossCheck } from '../../../packages/core/src/crosscheck.js';
 import { Ledger } from '../../../packages/core/src/ledger.js';
+import { unitsToUsd, usdToUnits } from '../../../packages/core/src/money.js';
 import { pickMiners } from '../../../packages/core/src/pick_miners.js';
 import { Telegraph } from '../../../packages/core/src/telegraph.js';
 import { parseTicket } from './ticket.js';
@@ -61,12 +62,6 @@ function matchesText(matches) {
   return typeof matches === 'string' ? matches : JSON.stringify(matches);
 }
 
-/** @param {unknown} hash */
-function usableHash(hash) {
-  return typeof hash === 'string' && hash.length > 0 && hash.isWellFormed()
-    && !/\s/u.test(hash) && hash !== '.' && hash !== '..';
-}
-
 /**
  * @param {Check} check
  * @param {Telegraph} telegraph
@@ -110,9 +105,6 @@ async function runCheck(check, telegraph, budget, ledger, runId) {
             [field.name]: status === 'ok' && value === null ? 'invalid_value'
               : typeof status === 'string' ? status : 'missing',
           },
-          signalHash: usableHash(purchase.signalHash) ? purchase.signalHash : '',
-          payments: Array.isArray(purchase.payments)
-            ? purchase.payments.filter((payment) => usableHash(payment?.receipt_hash)) : [],
         };
       },
     },
@@ -131,8 +123,9 @@ async function runCheck(check, telegraph, budget, ledger, runId) {
     const value = evidenceValue(check, answer.value);
     return {
       step, intent, minerId: event.minerId, value, fieldStatus: answer.status,
-      matches: field.kind === 'bool' ? matchesText(purchase?.result?.matches) : null,
-      purchased: event.ok, failure: event.kind ?? null, budgetReason: event.reason ?? null,
+      matches: field.kind === 'bool' && !event.kind ? matchesText(purchase?.result?.matches) : null,
+      purchased: event.ok, failure: event.kind ?? null,
+      budgetReason: event.kind === 'charge_unknown' ? 'charge_unknown' : event.reason ?? null,
       costTestUsdc: event.costUsd ?? 0, signalHash: event.signalHash || null,
       signalUrl: event.signalHash ? signalBase + encodeURIComponent(event.signalHash) : null,
       receiptHashes: event.receiptHashes ?? [],
@@ -143,6 +136,9 @@ async function runCheck(check, telegraph, budget, ledger, runId) {
   const details = { ...base, verdict, value, evidence };
   const failures = evidence.filter((row) => row.failure);
   if (failures.length) {
+    if (failures.every(({ failure }) => failure === 'pending_verification')) {
+      return { ...details, disposition: 'HOLD', reason: 'A required answer is pending verification.' };
+    }
     const reasons = failures.map((row) => (
       row.budgetReason ? `${row.failure} (${row.budgetReason})` : row.failure
     ));
@@ -202,8 +198,8 @@ export async function runCargo(input, { ledgerDir, fetchImpl } = {}) {
     const cause = checks.find(({ disposition }) => disposition === 'HOLD')
       ?? checks.find(({ disposition }) => disposition === 'REJECT');
     const deskMarginUsdPerTon = ticket.sellPriceUsd - ticket.buyPriceUsd;
-    const totalCostTestUsdc = Number(checks.flatMap(({ evidence }) => evidence)
-      .reduce((total, { costTestUsdc }) => total + costTestUsdc, 0).toPrecision(15));
+    const totalCostTestUsdc = unitsToUsd(checks.flatMap(({ evidence }) => evidence)
+      .reduce((total, { costTestUsdc }) => total + usdToUnits(costTestUsdc), 0n));
     const perTon = totalCostTestUsdc / ticket.tons;
     const costPerTonTestUsdc = Number.isFinite(perTon) ? perTon : null;
     const net = costPerTonTestUsdc === null ? NaN : deskMarginUsdPerTon - costPerTonTestUsdc;

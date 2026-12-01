@@ -1,6 +1,6 @@
 # telegraph-core
 
-An ES module library for the Telegraph testnet. It targets Node.js 22 and uses
+An ES module library for the Telegraph testnet. It targets Node.js `>=22` and uses
 only built-in APIs.
 
 ## Run the tests
@@ -17,7 +17,7 @@ They run offline and require no credentials.
 | Module | Purpose |
 | --- | --- |
 | `src/telegraph.js` | `Telegraph` reads intents, miners, and signals on the node. It sends routed and miner-specific asks and reads escrow and spend on the backend. |
-| `src/budget.js` | `Budget` checks per-call, per-run, and per-day limits in USD and records confirmed costs. |
+| `src/budget.js` | `Budget` checks bids against per-call, per-run, and per-day caps and tracks charges and unresolved reservations. |
 | `src/ledger.js` | `Ledger` appends a run header, events, and a summary to `<dir>/runs/<runId>.jsonl`. |
 | `src/crosscheck.js` | `crossCheck` asks the named miners in order and reports agreement, per-miner answers, purchases, and total cost. |
 | `src/pick_miners.js` | `pickMiners(telegraph, intent, n = 3, seed = 0)` keeps the leading `n - 1` IDs and picks one outside the top `n` when enough miners are listed. If the list has at most `n` miners, it returns all IDs in order. |
@@ -36,8 +36,9 @@ accepts a miner ID followed by `{ intent, params, maxSpendUsd }`. Both return
 a normalized purchase on success. Successful reads return the JSON body, including
 escrow balances as decimal strings. Failed calls return
 `{ ok: false, kind, status, message }` with a null status if there was no HTTP
-response. A request can retry once after a network failure before any HTTP
-response. HTTP failures and timeouts end the request.
+response. Paid failures also report `chargeStatus` as `unpaid` for HTTP 402
+or a local refusal before dispatch, and `unknown` otherwise. A GET can retry
+once after a network failure before any HTTP response. Paid POSTs are sent once.
 
 | Budget limit | Default | Environment override |
 | --- | ---: | --- |
@@ -51,7 +52,12 @@ over the environment. The default store is shared in memory within the process.
 You can pass a synchronous Map-compatible store keyed by UTC date
 (`YYYY-MM-DD`) to share daily totals between runs. `canSpend(estimateUsd)`
 returns an allowance and a reason for refusal. `record(costUsd)` records the
-confirmed cost.
+confirmed cost. Caps, bids and reported charges are compared in whole millionths
+of a test USDC, up to the safe integer range. Environment overrides accept plain
+nonnegative decimal amounts with up to six fractional digits. An unsupported
+reported cost leaves the charge unknown. The ledger retains a finite,
+nonnegative amount outside the supported range as `reportedCostUsd`. The day store uses USD numbers where
+the exact total can be represented and bigint millionths otherwise.
 
 ## Cross-check a run
 
@@ -86,9 +92,14 @@ export async function checkPrices(telegraph, runId, minerIds) {
 `crossCheck` uses `estimateUsd = 0.01` by default and sends the estimate as
 `maxSpendUsd`. It checks the budget before each ask. Cross-checks sharing a day
 store wait for the prior budget decision and purchase to finish.
+An unknown charge retains its bid in the daily budget and logs it as
+`reservedUsd`. A reported charge above a cap or the bid is stored in full
+and its answer is excluded. Both outcomes stop further purchases using that
+run's Budget. Provider-side charges are controlled by the provider.
 
 The returned `fields` object keys results by field name. It uses answers with
-field status `ok` and the requested type. Each field needs `minAnswers` usable
+field status `ok`, the requested type, a signal hash, and a receipt hash.
+Missing evidence sets the answer to `pending_verification`. Each field needs `minAnswers` usable
 answers, defaulting to two, for an `AGREE` or `DISAGREE` verdict. Numbers report
 the median and the maximum minus the minimum. Agreement uses the larger of
 `absTol` and `relTol * Math.abs(median)`, with both tolerances defaulting to zero.
@@ -96,16 +107,22 @@ Booleans and string enums require unanimity to agree. They report the strict
 majority value when there is one and otherwise return `null`. Their spread is
 `null`.
 
-`ledger.verifyRun(runId, telegraph)` re-reads each recorded signal and reports
-`verified`, `not_found`, or `error` with its JSONL line number. Run IDs are
-unique within the ledger directory. Result excerpts are capped at 300 characters.
+`ledger.verifyRun(runId, telegraph)` reports line numbers for paid and
+unresolved rows. It reports `verified` when the lookup's signal hash
+(`hash` or `signal_hash`) and complete receipt hash set match the ledger.
+The supported response fields for receipts are `receipt_hashes`, `receipt_hash`
+or `fulfillment.payments[].receipt_hash`. Other outcomes are
+`pending_verification`, `mismatch`, `not_found` and `error`.
+The check covers the returned hashes. Run IDs are unique within the ledger
+directory. Result excerpts are capped at 300 characters.
+New ledger directories and JSONL files use owner-only permissions (`0700`
+and `0600` on Unix). Existing paths retain their permissions.
 
 ## Testnet safety
 
 - Use this library only with testnet endpoints and credentials.
-- Apply all three budget caps before every paid call. `crossCheck` logs
-  refused calls and skips fetch for them. When calling the client directly,
-  use `Budget.canSpend` before the ask and `Budget.record` after a purchase.
+- Use `crossCheck` for pre-purchase checks, reservation handling, and charge
+  recording. The lower-level client sends a bid to the provider.
 - HTTP 402 is a failed attempt. It leaves the budget unchanged and produces
   a failed ledger event.
 - Keep the API key in client configuration. The client redacts it from

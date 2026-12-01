@@ -44,7 +44,10 @@ function fake(answers, { costs = [0.01, 0.01], statuses = ['ok', 'ok'] } = {}) {
     const request = init.body ? JSON.parse(init.body) : null;
     calls.push({ url, request, method: init.method, authorization: init.headers.Authorization });
     if (url.pathname.endsWith('/miners')) return Response.json({ miners: [{ id: 'alpha' }, { id: 'beta' }] });
-    if (url.pathname.includes('/signal/')) return Response.json({ hash: url.pathname.split('/').at(-1) });
+    if (url.pathname.includes('/signal/')) {
+      const hash = url.pathname.split('/').at(-1);
+      return Response.json({ hash, receipt_hash: hash.replace('signal', 'receipt') });
+    }
     const i = index++;
     const minerId = url.pathname.split('/').at(-1);
     if (answers[i] === 402) return Response.json({ message: key }, { status: 402 });
@@ -196,6 +199,41 @@ test('budget refusals and HTTP 402 are attempts, leave no purchase row, and skip
   assert.equal(refused.calls.filter(({ method }) => method === 'POST').length, 0);
 });
 
+test('Config restores unknown-charge reservations from its existing ledger', async (t) => {
+  const options = await workspace(t);
+  const first = fake([traces[0], traces[0]], { costs: [null, 0.01] });
+  const held = await run(warning, { ...options, ...first });
+  assert.equal(held.decision, 'HOLD');
+  assert.equal(held.totalCostUsd, 0);
+  assert.equal(first.calls.filter(({ method }) => method === 'POST').length, 1);
+  const journal = await readFile(join(options.root, 'runs', `${held.runId}.jsonl`), 'utf8');
+  assert.match(journal, /"kind":"charge_unknown".*"reservedUsd":0.01/);
+  const restored = join(options.root, 'restored');
+  await mkdir(join(restored, 'runs'), { recursive: true });
+  await writeFile(join(restored, 'runs', `${held.runId}.jsonl`), journal);
+  const second = fake([traces[0], traces[0]]);
+  const refused = await run(warning, { ...options, ...second, root: restored,
+    budgetCaps: { ...caps, perDayUsd: 0.01 } });
+  assert.equal(second.calls.filter(({ method }) => method === 'POST').length, 0);
+  assert.match(refused.issues[0].message, /per_day/);
+});
+
+test('Config does not run a candidate when one paid answer is pending verification', async (t) => {
+  const options = await workspace(t);
+  const mock = fake([traces[0], traces[0]]);
+  const result = await run(warning, { ...options, async fetchImpl(url, init) {
+    const response = await mock.fetchImpl(url, init);
+    if (!url.endsWith('/alpha')) return response;
+    return Response.json({ ...await response.json(), signal_hash: null, fulfillment: null });
+  } });
+  assert.equal(result.decision, 'HOLD');
+  assert.equal(result.totalCostUsd, 0.02);
+  assert.deepEqual(result.checks, []);
+  assert.equal(result.purchases[0].candidate, null);
+  assert.equal(result.purchases[0].fieldStatus.answer, 'pending_verification');
+  assert.equal(result.issues[0].code, 'pending_verification');
+});
+
 test('only the public question is sent, with two distinct paid miners and receipts', async (t) => {
   const options = await workspace(t);
   const telegraph = fake([traces[0], traces[0]]);
@@ -271,9 +309,9 @@ test('the 15-second deadline kills a stuck verifier, retains output and removes 
   assert.deepEqual(await readdir(verifierOptions.tempRoot), []);
 });
 
-function callEndpoint(listener, method, url, input, serverless = false) {
+function callEndpoint(listener, method, url, input, serverless = false, headers) {
   const req = Object.assign(Readable.from(input === undefined ? [] : [JSON.stringify(input)]), {
-    method, url, headers: { 'content-type': 'application/json' },
+    method, url, headers: { 'content-type': 'application/json', ...headers },
   });
   if (serverless) req.body = input;
   return new Promise((resolve) => {
@@ -289,6 +327,32 @@ function callEndpoint(listener, method, url, input, serverless = false) {
     listener(req, res);
   });
 }
+
+test('Config checks the run token before contacting Telegraph on either HTTP entry', async (t) => {
+  const options = await workspace(t);
+  const previous = process.env;
+  const token = 'config-run-token-fixture';
+  process.env = { ...previous, RUN_TOKEN: token, CONFIG_BUYER_DATA_DIR: options.root };
+  t.after(() => { process.env = previous; });
+  const transport = fake([traces[0], traces[0]]);
+  const local = createAppServer({ ...options, ...transport }).listeners('request')[0];
+  const globalFetch = t.mock.method(globalThis, 'fetch', async () => assert.fail('No live request may run'));
+  for (const [handler, serverless] of [[local, false], [vercel, true]]) {
+    for (const provided of [undefined, 'wrong']) {
+      const response = await callEndpoint(handler, 'POST', '/api/run', warning, serverless, { 'x-run-token': provided });
+      assert.equal(response.status, 401);
+      assert.equal(JSON.stringify(response).includes(token), false);
+    }
+  }
+  assert.deepEqual(transport.calls, []);
+  assert.equal(globalFetch.mock.callCount(), 0);
+  const accepted = await callEndpoint(local, 'POST', '/api/run', warning, false, { 'x-run-token': token });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body.decision, 'VERIFIED');
+  const invalid = await callEndpoint(vercel, 'POST', '/api/run', {}, true, { 'x-run-token': token });
+  assert.equal(invalid.status, 400);
+  assert.equal((await callEndpoint(local, 'GET', '/api/config')).status, 200);
+});
 
 test('local HTTP routes serve the app, catalogue and persisted runs', async (t) => {
   const options = await workspace(t);

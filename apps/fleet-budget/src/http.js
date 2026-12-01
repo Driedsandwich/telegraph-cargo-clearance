@@ -1,5 +1,7 @@
+import { configuredBudgetCaps } from '../../../packages/core/src/budget.js';
+import { matchesRunToken } from '../../../packages/core/src/run_token.js';
 import { InputError } from './input.js';
-import { configuredRunCap, runFleet } from './run.js';
+import { runFleet } from './run.js';
 
 const maxBody = 16 * 1024;
 
@@ -19,11 +21,13 @@ export function getConfig(req, res) {
     return json(res, 405, { error: 'Use GET for this route.' });
   }
   const mode = serverMode();
-  const perRunCapTestUsdc = configuredRunCap();
-  if (!['fixture', 'testnet'].includes(mode) || !Number.isFinite(perRunCapTestUsdc) || perRunCapTestUsdc < 0) {
-    return json(res, 500, { error: 'The fleet mode or per-run cap is invalid.' });
+  if (!['fixture', 'testnet'].includes(mode)) return json(res, 500, { error: 'The fleet mode is invalid.' });
+  try {
+    const { perRunUsd: perRunCapTestUsdc } = configuredBudgetCaps();
+    return json(res, 200, { mode, perRunCapTestUsdc });
+  } catch {
+    return json(res, 500, { error: 'The fleet budget caps are invalid.' });
   }
-  return json(res, 200, { mode, perRunCapTestUsdc });
 }
 
 async function bodyOf(req) {
@@ -55,6 +59,9 @@ export async function postRun(req, res, run = (input) => runFleet(input, { mode:
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return json(res, 405, { error: 'Use POST with a JSON run input.' });
+  }
+  if (!matchesRunToken(req.headers?.['x-run-token'])) {
+    return json(res, 401, { error: 'A valid X-Run-Token is required.' });
   }
 
   let input;

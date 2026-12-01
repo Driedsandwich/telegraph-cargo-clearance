@@ -107,7 +107,9 @@ async function buyAndVerify({ task, result, telegraph, ledger, budget, params, r
         const payments = Array.isArray(purchase.payments)
           ? purchase.payments.filter((p) => typeof p?.receipt_hash === 'string' && p.receipt_hash.length <= 300)
           : [];
-        return { ...purchase, minerId, payments, signalHash: textPreview(purchase.signalHash, 300),
+        const signalHash = typeof purchase.signalHash === 'string' && purchase.signalHash.length <= 300
+          ? purchase.signalHash : null;
+        return { ...purchase, minerId, payments, signalHash,
           result: { candidate, answer: textPreview(answer, 4_000), sources: sourcesPreview(sources),
             brief: textPreview(brief, 2_000) },
           fieldStatus: { ...fieldStatus, candidate: candidate === null ? 'unusable' : 'ok' } };
@@ -117,10 +119,11 @@ async function buyAndVerify({ task, result, telegraph, ledger, budget, params, r
     ledger: {
       add(event) {
         ledger.add({ ...event, params: { ...event.params, recordedAt: new Date().toISOString() } });
-        if (!event.ok) {
+        if (event.kind) {
           const detail = event.reason ? ` (${event.reason})` : '';
           result.issues.push({ input: 'purchase', code: event.kind, minerId: event.minerId,
-            message: `Purchase attempt ended with ${event.kind}${detail}.` });
+            message: event.kind === 'pending_verification' ? 'The answer is pending verification.'
+              : `Purchase attempt ended with ${event.kind}${detail}.` });
         }
       },
     },
@@ -129,14 +132,14 @@ async function buyAndVerify({ task, result, telegraph, ledger, budget, params, r
 
   result.verdict = comparison.fields.candidate.verdict;
   result.totalCostUsd = comparison.totalCostUsd;
-  result.purchases = comparison.purchases.map(({ minerId, result: value, costUsd, signalHash, payments }) => {
+  result.purchases = comparison.purchases.map(({ minerId, result: value, costUsd, signalHash, payments, kind }) => {
     const { candidate, ...research } = value;
-    if (candidate === null) {
+    if (candidate === null && !kind) {
       result.issues.push({ input: 'answer', code: 'unusable_answer', minerId,
         message: 'Answer did not identify one allowlisted candidate with an OK answer field.' });
     }
-    return { step: 'minerAsk', intent: INTENT, minerId, value: research, candidate,
-      fieldStatus: statuses.get(minerId), costUsd, signalHash,
+    return { step: 'minerAsk', intent: INTENT, minerId, value: research, candidate: kind ? null : candidate,
+      fieldStatus: kind ? { answer: kind, sources: kind, brief: kind } : statuses.get(minerId), costUsd, signalHash,
       receiptHashes: payments.map(({ receipt_hash }) => receipt_hash) };
   });
   if (result.verdict === 'UNKNOWN') return;
