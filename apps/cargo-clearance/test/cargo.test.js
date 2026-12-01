@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { Ledger } from '../../../packages/core/src/ledger.js';
 import { Telegraph } from '../../../packages/core/src/telegraph.js';
 import { startPage } from '../../test-support/web.js';
@@ -317,6 +318,25 @@ test('Cargo holds answers that are missing receipt or signal evidence', async (t
     ['pending_verification', 'pending_verification', 'verified', 'verified', 'verified']);
 });
 
+test('Cargo holds the full cost of a paid answer with one of two receipts missing', async (t) => {
+  const { run, options, journal } = harness(t, (ask) => ask.index === 4
+    ? paid(ask, { outcome: 'no' }, { fulfillment: { payments: [
+      { amount_uusdc: 5000, receipt_hash: '0xreceipt-4' }, { amount_uusdc: 5000 },
+    ] } }) : undefined);
+  const result = await run();
+  assert.equal(result.decision, 'HOLD');
+  const check = result.checks[1];
+  assert.equal(check.verdict, 'UNKNOWN');
+  assert.equal(check.value, null);
+  assert.equal(check.evidence[0].costTestUsdc, 0.01);
+  assert.deepEqual(check.evidence[0].receiptHashes, ['0xreceipt-4']);
+  const record = journal(result.runId).trim().split('\n').map(JSON.parse)[4];
+  assert.equal(record.paymentCount, 2);
+  assert.equal(record.missingReceiptCount, 1);
+  const rows = await new Ledger(options.ledgerDir).verifyRun(result.runId, new Telegraph(options));
+  assert.equal(rows[3].status, 'pending_verification');
+});
+
 test('a shortage of distinct miners or failed discovery produces a named HOLD', async (t) => {
   const { run, asks } = harness(t, undefined, {
     minerCount: 2,
@@ -341,6 +361,36 @@ async function request(listener, { url = '/api/run', method = 'POST', body, raw,
   await listener(req, res);
   return response;
 }
+
+test('Cargo reuses a keyed run across HTTP entry points, including a duplicate while it is pending', async (t) => {
+  const entered = Promise.withResolvers();
+  const provider = Promise.withResolvers();
+  const { asks, options } = harness(t, ({ index }) => {
+    if (index > 1) throw new Error('Lost response');
+    entered.resolve();
+    return provider.promise;
+  });
+  setEnv(t, 'CARGO_LEDGER_DIR', options.ledgerDir);
+  t.mock.method(globalThis, 'fetch', options.fetchImpl);
+  const local = createCargoServer(options).listeners('request')[0];
+  const headers = { 'idempotency-key': 'cargo-retry1' };
+  const first = request(local, { body: ticket, headers });
+  await entered.promise;
+  const concurrent = request(serverlessRun, { body: ticket, headers });
+  await setImmediate();
+  provider.reject(new Error('Lost response'));
+  assert.equal((await concurrent).status, 409);
+  const result = JSON.parse((await first).text);
+  const retry = await request(serverlessRun, { body: ticket, headers });
+  assert.equal(retry.status, 200);
+  assert.equal(JSON.parse(retry.text).runId, result.runId);
+  assert.equal(asks.length, 1);
+  assert.equal((await request(local, { body: { ...ticket, tons: ticket.tons + 1 }, headers })).status, 409);
+  assert.equal(asks.length, 1);
+  const newRun = await request(local, { body: ticket, headers: { 'idempotency-key': 'cargo-new1' } });
+  assert.notEqual(JSON.parse(newRun.text).runId, result.runId);
+  assert.equal(asks.length, 2);
+});
 
 test('Cargo requires a matching run token on local and serverless purchase POSTs when configured', async (t) => {
   const { asks, options } = harness(t);
@@ -472,7 +522,7 @@ test('desk discloses its cap and shows live receipts or a failed-purchase status
   }, (get, location, make) => {
     get('evidence').tBodies = [make('tbody')];
   });
-  assert.match(get('spend-notice').textContent, /Up to 0\.125 test USDC per run/);
+  assert.match(get('spend-notice').textContent, /Bid budget per run is 0\.125 test USDC/);
 
   await event('ticket-form', 'submit');
   assert.match(get('run-status').textContent, /^Live testnet run · 4 receipts · .* UTC$/);
@@ -482,4 +532,36 @@ test('desk discloses its cap and shows live receipts or a failed-purchase status
   result = { ...result, checks: [] };
   await event('ticket-form', 'submit');
   assert.equal(get('run-status').textContent, 'No purchase completed');
+});
+
+test('Cargo shows the amount reserved after the first purchase response is lost', async (t) => {
+  const { run } = harness(t, () => { throw new Error('Lost response'); });
+  const result = await run();
+  assert.deepEqual(result.pendingCharges, { count: 1, reservedUsd: 0.01, reason: 'charge_unknown' });
+  assert.equal(result.economics.totalCostTestUsdc, 0);
+  const requests = [];
+  const { get, event } = await startPage(new URL('../web/app.js', import.meta.url), {
+    '/api/config': { perRunCapTestUsdc: 0.30 }, '/api/run': ({ headers }) => {
+      requests.push(headers['Idempotency-Key']);
+      return result;
+    },
+  }, (get, location, make) => { get('evidence').tBodies = [make('tbody')]; });
+  await event('ticket-form', 'submit');
+  assert.match(get('run-status').textContent, /^Charge outcome unknown · 0\.01 test USDC reserved · purchases stopped$/);
+  assert.match(get('evidence-note').textContent, /4 attempts without purchase/);
+  await event('ticket-form', 'submit');
+  assert.ok(requests.every((id) => /^[a-f0-9-]{36}$/.test(id)));
+  assert.notEqual(requests[0], requests[1]);
+});
+
+test('Cargo shows the bid budget and the full overcharge when a paid response exceeds it', async (t) => {
+  const { run } = harness(t, (ask) => paid(ask, { matched: false }, { cost_usd: 0.04 }));
+  setEnv(t, 'BUDGET_PER_RUN_USD', '0.03');
+  const result = await run();
+  const { get, event } = await startPage(new URL('../web/app.js', import.meta.url), {
+    '/api/config': { perRunCapTestUsdc: 0.03 }, '/api/run': result,
+  }, (get, location, make) => { get('evidence').tBodies = [make('tbody')]; });
+  assert.match(get('spend-notice').textContent, /Bid budget per run is 0\.03 test USDC/);
+  await event('ticket-form', 'submit');
+  assert.equal(get('run-status').textContent, 'Reported charge of 0.04 test USDC exceeded a limit · purchases stopped');
 });

@@ -104,16 +104,26 @@ function render(result) {
 
   const checks = result.checks ?? [];
   const rows = checks.flatMap((check) => check.evidence);
+  const pending = result.pendingCharges;
+  const overcharge = rows.find(({ failure }) => failure === 'charge_exceeded');
   const bought = rows.filter((row) => row.purchased).length;
-  const skipped = rows.length - bought;
+  const skipped = rows.length - bought - (pending?.count ?? 0);
   const status = get('run-status');
   const receiptCount = rows.reduce((count, row) => count + row.receiptHashes.length, 0);
   get('result-meta').hidden = !result.runId;
   get('run-reference').textContent = result.runId ? `Run ${result.runId}` : '';
-  status.dataset.state = bought ? 'live' : 'no-purchase';
-  status.textContent = !result.runId ? '' : bought
-    ? `Live testnet run · ${receiptCount} receipts · ${result.completedAt.replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC')}`
-    : 'No purchase completed';
+  if (pending) {
+    status.dataset.state = 'charge-unknown';
+    status.textContent = `Charge outcome unknown · ${pending.reservedUsd} test USDC reserved · purchases stopped`;
+  } else if (overcharge) {
+    status.dataset.state = 'charge-exceeded';
+    status.textContent = `Reported charge of ${overcharge.costTestUsdc} test USDC exceeded a limit · purchases stopped`;
+  } else {
+    status.dataset.state = bought ? 'live' : 'no-purchase';
+    status.textContent = !result.runId ? '' : bought
+      ? `Live testnet run · ${receiptCount} receipts · ${result.completedAt.replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC')}`
+      : 'No purchase completed';
+  }
   get('evidence-note').textContent = checks.length
     ? `${bought} ${bought === 1 ? 'purchase' : 'purchases'}${skipped ? ` · ${skipped} attempts without purchase` : ''}`
     : 'No miner evidence for this ticket.';
@@ -145,7 +155,7 @@ form.addEventListener('submit', async (event) => {
   try {
     const response = await fetch('/api/run', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
       body: JSON.stringify(ticket),
     });
     const result = await response.json();
@@ -171,7 +181,7 @@ async function loadConfig() {
     if (!Number.isFinite(perRunCapTestUsdc)) throw new Error();
     const cap = Number(perRunCapTestUsdc.toFixed(2)) === perRunCapTestUsdc
       ? perRunCapTestUsdc.toFixed(2) : String(perRunCapTestUsdc);
-    notice.textContent = `Spends test USDC on Telegraph testnet (no real money). Up to ${cap} test USDC per run.`;
+    notice.textContent = `Spends test USDC on Telegraph testnet (no real money). Bid budget per run is ${cap} test USDC. A reported charge can exceed the bid.`;
     button.disabled = false;
   } catch {
     notice.textContent = 'The testnet spending cap could not be loaded. Reload to try again.';

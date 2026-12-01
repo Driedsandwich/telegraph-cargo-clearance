@@ -7,7 +7,7 @@ import { Ledger } from '../../../packages/core/src/ledger.js';
 import { unitsToUsd, usdToUnits } from '../../../packages/core/src/money.js';
 import { pickMiners } from '../../../packages/core/src/pick_miners.js';
 import { redactPrivateText } from '../../../packages/core/src/private_text.js';
-import { Telegraph } from '../../../packages/core/src/telegraph.js';
+import { isMinerId, Telegraph } from '../../../packages/core/src/telegraph.js';
 import { parseTicket } from './ticket.js';
 
 const sanctions = 'SANCTIONS_SCREENING_MATCH_GENERAL';
@@ -19,7 +19,7 @@ const runIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 /** @typedef {import('./ticket.js').Ticket} Ticket */
 /** @typedef {import('../../../packages/core/src/telegraph.js').MinerId} MinerId */
 /** @typedef {import('../../../packages/core/src/ledger.js').LedgerEvent} LedgerEvent */
-/** @typedef {{ ledgerDir?: string, fetchImpl?: typeof fetch }} RunOptions */
+/** @typedef {{ ledgerDir?: string, fetchImpl?: typeof fetch, runId?: string }} RunOptions */
 /**
  * @typedef {{
  *   step: 'counterparty' | 'vessel' | 'corridor', intent: string, target: string,
@@ -88,9 +88,7 @@ async function runCheck(check, telegraph, budget, ledger, runId) {
   let minerIds;
   try {
     const selected = await pickMiners(telegraph, intent, count, runId);
-    const knownIds = selected.filter((id) => (
-      (typeof id === 'string' && id.trim() !== '' && id.isWellFormed()) || Number.isFinite(id)
-    ));
+    const knownIds = selected.filter(isMinerId);
     minerIds = [...new Map(knownIds.map((id) => [String(id), id])).values()];
   } catch {
     return { ...unknown, reason: 'Miner discovery failed.' };
@@ -176,12 +174,12 @@ async function runCheck(check, telegraph, budget, ledger, runId) {
 }
 
 /** @param {string} [ledgerDir] */
-function directory(ledgerDir) {
+export function ledgerDirectory(ledgerDir) {
   return ledgerDir ?? (process.env.CARGO_LEDGER_DIR || '.');
 }
 
 /** @param {unknown} input @param {RunOptions} [options] */
-export async function runCargo(input, { ledgerDir, fetchImpl } = {}) {
+export async function runCargo(input, { ledgerDir, fetchImpl, runId = randomUUID() } = {}) {
   const parsed = parseTicket(input);
   if ('error' in parsed) {
     return {
@@ -197,8 +195,7 @@ export async function runCargo(input, { ledgerDir, fetchImpl } = {}) {
   const { ticket } = parsed;
   const budget = new Budget();
   const telegraph = new Telegraph({ fetchImpl });
-  const ledger = new Ledger(directory(ledgerDir));
-  const runId = randomUUID();
+  const ledger = new Ledger(ledgerDirectory(ledgerDir));
   ledger.start(runId, { tons: ticket.tons, buyPriceUsd: ticket.buyPriceUsd, sellPriceUsd: ticket.sellPriceUsd });
   let result;
   try {
@@ -217,6 +214,7 @@ export async function runCargo(input, { ledgerDir, fetchImpl } = {}) {
     const usefulOutcomes = checks.filter(({ disposition }) => disposition !== 'HOLD').length;
     result = {
       network: 'testnet', decision: cause?.disposition ?? 'CLEAR', runId, ticket, checks, completedAt: new Date().toISOString(),
+      pendingCharges: budget.pendingCharges,
       reason: cause ? `${cause.step} (${cause.target}): ${cause.reason}` : 'All required checks agreed on clearance.',
       economics: {
         deskMarginUsdPerTon, totalCostTestUsdc, costPerTonTestUsdc,
@@ -234,7 +232,7 @@ export async function runCargo(input, { ledgerDir, fetchImpl } = {}) {
 export function readRun(runId, ledgerDir) {
   if (!runIdPattern.test(runId)) return null;
   try {
-    const file = readFileSync(join(directory(ledgerDir), 'runs', `${runId}.jsonl`), 'utf8');
+    const file = readFileSync(join(ledgerDirectory(ledgerDir), 'runs', `${runId}.jsonl`), 'utf8');
     const lastLine = JSON.parse(file.trimEnd().split('\n').at(-1));
     return lastLine.step === 'close' && lastLine.summary?.runId === runId ? savedResult(lastLine.summary) : null;
   } catch (error) {

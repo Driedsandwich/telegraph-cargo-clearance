@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, constants, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -6,12 +7,17 @@ import { join } from 'node:path';
 /**
  * @typedef {{
  *   step: string, intent: string, minerId: MinerId, ok: boolean,
- *   kind?: string | null, reason?: string, costUsd?: number, reservedUsd?: number, reportedCostUsd?: number,
- *   budgetDay?: string,
+ *   kind?: string | null, reason?: string, costUsd?: number, reservedUsd?: number,
+ *   reportedCostUsd?: number, reportedCostText?: string,
+ *   budgetDay?: string, attemptId?: string, returnedMinerId?: MinerId | null,
+ *   returnedIntent?: string | null, evidenceIssue?: string,
  *   signalHash?: string | null,
- *   receiptHashes?: string[], latencyMs?: number | null, fieldStatus?: Record<string, string>
+ *   receiptHashes?: string[], paymentCount?: number, missingReceiptCount?: number,
+ *   latencyMs?: number | null, fieldStatus?: Record<string, string>
  * }} LedgerEvent
- * @typedef {{ line: number, signalHash: string | null, status: 'verified' | 'pending_verification' | 'mismatch' | 'not_found' | 'error' }} Verification
+ * @typedef {'verified' | 'mismatch' | 'not_found' | 'error'} EvidenceStatus
+ * @typedef {{ line: number, signalHash: string | null, status: EvidenceStatus | 'pending_verification',
+ *   evidenceStatus?: EvidenceStatus }} Verification
  */
 
 export function isEvidenceHash(hash) {
@@ -19,22 +25,30 @@ export function isEvidenceHash(hash) {
     && !/\s/u.test(hash) && hash !== '.' && hash !== '..' && !hash.includes('[REDACTED]');
 }
 
-function returnedReceiptHashes(response) {
-  if (Object.hasOwn(response, 'receipt_hashes')) return response.receipt_hashes;
-  if (Object.hasOwn(response, 'receipt_hash')) return [response.receipt_hash];
-  const payments = response.fulfillment?.payments;
-  return Array.isArray(payments) ? payments.map((payment) => payment?.receipt_hash) : [];
+export function pendingPurchaseAttempts(records) {
+  const finished = new Set(records.filter(({ step, attemptId }) => step === 'minerAsk' && attemptId)
+    .map(({ attemptId }) => attemptId));
+  return records.filter(({ step, attemptId }) => step === 'minerAskStarted' && !finished.has(attemptId));
+}
+
+function sameReceiptSet(returned, expected) {
+  if (!Array.isArray(returned) || !returned.every(isEvidenceHash)) return false;
+  const actual = new Set(returned);
+  return expected.size === actual.size && [...expected].every((hash) => actual.has(hash));
 }
 
 function matchesEvidence(response, signalHash, receiptHashes) {
   if (!response || typeof response !== 'object' || response.error != null) return false;
   if ((response.hash ?? response.signal_hash) !== signalHash
       || (response.signal_hash != null && response.signal_hash !== signalHash)) return false;
-  const returned = returnedReceiptHashes(response);
-  if (!Array.isArray(returned) || !returned.every(isEvidenceHash)) return false;
   const expected = new Set(receiptHashes);
-  const actual = new Set(returned);
-  return expected.size === actual.size && [...expected].every((hash) => actual.has(hash));
+  const payments = response.fulfillment?.payments;
+  const nested = Array.isArray(payments) ? payments.map((payment) => payment?.receipt_hash) : payments;
+  const collections = [response.receipt_hashes, nested].filter((value) => value != null);
+  const single = response.receipt_hash;
+  if (!collections.length) return sameReceiptSet([single], expected);
+  return collections.every((returned) => sameReceiptSet(returned, expected))
+    && (single == null || expected.has(single));
 }
 
 export class Ledger {
@@ -65,13 +79,22 @@ export class Ledger {
 
   /** @param {LedgerEvent} event */
   add({
-    step, intent, minerId, ok, kind = null, reason, costUsd = 0, reservedUsd, reportedCostUsd, budgetDay, signalHash = null,
-    receiptHashes = [], latencyMs = null, fieldStatus = {},
+    step, intent, minerId, ok, kind = null, reason, costUsd = 0, reservedUsd, reportedCostUsd, reportedCostText,
+    budgetDay, attemptId, signalHash = null,
+    receiptHashes = [], paymentCount, missingReceiptCount, latencyMs = null, fieldStatus = {},
+    returnedMinerId, returnedIntent, evidenceIssue,
   }) {
     this.#append({
-      step, intent, minerId, ok, kind, reason, costUsd, reservedUsd, reportedCostUsd, budgetDay, signalHash,
-      receiptHashes, latencyMs, fieldStatus,
-    });
+      step, intent, minerId, ok, kind, reason, costUsd, reservedUsd, reportedCostUsd, reportedCostText,
+      budgetDay, attemptId, signalHash,
+      receiptHashes, paymentCount, missingReceiptCount, latencyMs, fieldStatus, returnedMinerId, returnedIntent, evidenceIssue,
+    }, attemptId !== undefined);
+  }
+
+  beginPurchase({ intent, minerId, budgetDay, reservedUsd }) {
+    const attemptId = randomUUID();
+    this.#append({ step: 'minerAskStarted', attemptId, intent, minerId, budgetDay, reservedUsd }, true);
+    return attemptId;
   }
 
   /** @param {unknown} summary */
@@ -80,9 +103,11 @@ export class Ledger {
     this.#activeFile = undefined;
   }
 
-  #append(line) {
+  #append(line, flush = false) {
     if (!this.#activeFile) throw new Error('Start a ledger run before writing to it');
-    appendFileSync(this.#activeFile, `${JSON.stringify(line)}\n`, { flag: constants.O_WRONLY | constants.O_APPEND });
+    appendFileSync(this.#activeFile, `${JSON.stringify(line)}\n`, {
+      flag: constants.O_WRONLY | constants.O_APPEND, flush,
+    });
   }
 
   /**
@@ -92,24 +117,38 @@ export class Ledger {
    */
   async verifyRun(runId, telegraph) {
     const lines = readFileSync(this.#runFile(runId), 'utf8').split('\n');
-    const results = [];
-    for (const [index, text] of lines.entries()) {
-      if (!text.trim()) continue;
-      const line = index + 1;
-      let record;
+    const entries = lines.map((text, index) => {
+      if (!text.trim()) return null;
       try {
-        record = JSON.parse(text);
+        const record = JSON.parse(text);
         if (record === null || typeof record !== 'object' || Array.isArray(record)) {
           throw new TypeError('Invalid ledger line');
         }
+        if (record.attemptId && index === lines.length - 1) return { line: index + 1 };
+        return { line: index + 1, record };
       } catch {
+        return { line: index + 1 };
+      }
+    }).filter(Boolean);
+    const pending = new Set(pendingPurchaseAttempts(entries.flatMap(({ record }) => record ? [record] : [])));
+    const results = [];
+    for (const { line, record } of entries) {
+      if (!record) {
         results.push({ line, signalHash: null, status: 'error' });
         continue;
+      }
+      if (pending.has(record)) {
+        results.push({ line, signalHash: null, status: 'pending_verification' });
       }
       if (record.ok !== true && record.kind !== 'charge_unknown') continue;
       const signalHash = isEvidenceHash(record.signalHash) ? record.signalHash : null;
       const { receiptHashes } = record;
-      if (record.kind === 'charge_unknown' || !signalHash || !Array.isArray(receiptHashes)
+      if (record.evidenceIssue) {
+        results.push({ line, signalHash, status: 'mismatch' });
+        continue;
+      }
+      if (record.kind === 'pending_verification' || record.missingReceiptCount > 0
+          || !signalHash || !Array.isArray(receiptHashes)
           || receiptHashes.length === 0 || !receiptHashes.every(isEvidenceHash)) {
         results.push({ line, signalHash, status: 'pending_verification' });
         continue;
@@ -123,7 +162,9 @@ export class Ledger {
       } catch {
         status = 'error';
       }
-      results.push({ line, signalHash, status });
+      results.push(record.kind === 'charge_unknown'
+        ? { line, signalHash, status: 'pending_verification', evidenceStatus: status }
+        : { line, signalHash, status });
     }
     return results;
   }

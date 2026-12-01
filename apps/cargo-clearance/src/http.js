@@ -1,5 +1,5 @@
-import { matchesRunToken } from '../../../packages/core/src/run_guard.js';
-import { runCargo } from './run.js';
+import { matchesRunToken, runOnce, RunRequestError } from '../../../packages/core/src/run_guard.js';
+import { ledgerDirectory, readRun, runCargo } from './run.js';
 
 const bodyLimit = 16 * 1024;
 
@@ -73,10 +73,13 @@ export async function handleRun(req, res, options) {
   }
 
   try {
-    const result = await runCargo(await readJson(req), options);
+    const input = await readJson(req);
+    const directory = ledgerDirectory(options?.ledgerDir);
+    const result = await runOnce({ key: req.headers?.['idempotency-key'], input, directory, app: 'cargo-clearance',
+      run: (runId) => runCargo(input, { ...options, ledgerDir: directory, runId }), read: (runId) => readRun(runId, directory) });
     sendJson(res, result.decision === 'REFUSED' ? 422 : 200, result);
   } catch (error) {
-    if (error instanceof RequestError) {
+    if (error instanceof RequestError || error instanceof RunRequestError) {
       sendJson(res, error.status, { error: error.code, message: error.message });
     } else {
       sendJson(res, 500, { error: 'run_failed', message: 'The run could not be completed. Check the ledger before retrying.' });

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pendingPurchaseAttempts } from '../../../packages/core/src/ledger.js';
 import { usdToUnits } from '../../../packages/core/src/money.js';
 import { redactPrivateText } from '../../../packages/core/src/private_text.js';
 
@@ -71,7 +72,8 @@ export function dayStore(root) {
         if (!days.has(day)) {
           let amount = 0n;
           for (const records of allRuns(key)) {
-            for (const event of records.filter(({ step }) => step === 'minerAsk')) {
+            const purchases = records.filter(({ step }) => step === 'minerAsk');
+            for (const event of [...purchases, ...pendingPurchaseAttempts(records)]) {
               const budgetDay = event.budgetDay ?? (event.params?.recordedAt ?? records[0].at).slice(0, 10);
               if (budgetDay !== day) continue;
               const cost = event.ok ? event.costUsd : event.reservedUsd ?? 0;
@@ -86,6 +88,7 @@ export function dayStore(root) {
         return days.get(day);
       },
       set(day, amount) { days.set(day, amount); },
+      invalidate(day) { days.delete(day); },
     });
   }
   return stores.get(key);

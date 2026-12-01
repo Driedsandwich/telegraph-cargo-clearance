@@ -9,6 +9,14 @@
       "required": ["network", "decision", "runId", "ticket", "reason", "checks", "economics"],
       "properties": {
         "completedAt": { "type": "string", "format": "date-time" },
+        "pendingCharges": {
+          "type": "object", "additionalProperties": false, "required": ["count", "reservedUsd", "reason"],
+          "properties": {
+            "count": { "type": "integer", "minimum": 1 },
+            "reservedUsd": { "type": "number", "minimum": 0 },
+            "reason": { "const": "charge_unknown" }
+          }
+        },
         "network": { "const": "testnet" },
         "decision": { "enum": ["CLEAR", "HOLD", "REJECT", "REFUSED"] },
         "runId": { "type": ["string", "null"], "format": "uuid" },

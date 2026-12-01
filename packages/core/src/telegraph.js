@@ -1,4 +1,4 @@
-import { usdToUnits } from './money.js';
+import { jsonNumberUsdToUnits, usdToUnits } from './money.js';
 
 /**
  * @typedef {string | number} MinerId
@@ -10,7 +10,8 @@ import { usdToUnits } from './money.js';
  * @typedef {{ miner: MinerId, intent: string, amount_uusdc: number, receipt_hash: string }} Payment
  * @typedef {'bad_request' | 'payment_required' | 'forbidden' | 'busy' | 'rate_limited' | 'server' | 'timeout' | 'network'} ErrorKind
  * @typedef {{ ok: false, kind: ErrorKind, status: number | null, message: string,
- *   chargeStatus?: 'unpaid' | 'unknown', reportedCostUsd?: number }} Failure
+ *   chargeStatus?: 'unpaid' | 'unknown', reportedCostUsd?: number, reportedCostText?: string, minerId?: MinerId,
+ *   intent?: string, signalHash?: string, payments?: Payment[] }} Failure
  * @typedef {{
  *   ok: true, minerId: MinerId, intent: string, result: unknown, resultShape: string,
  *   fieldStatus: Record<string, string>, costUsd: number, signalHash: string,
@@ -30,9 +31,28 @@ const httpKinds = new Map([
   [409, 'busy'],
   [429, 'rate_limited'],
 ]);
+const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+const maxPublicRedirects = 4;
+
+function sameOriginRedirect(url, location) {
+  if (!location) return null;
+  try {
+    const current = new URL(url);
+    const next = new URL(location, current);
+    if (current.origin === next.origin && !next.username && !next.password) return next.href;
+  } catch {
+    // Invalid Location headers leave the redirect response as an HTTP error.
+  }
+  return null;
+}
 
 function httpKind(status) {
   return httpKinds.get(status) ?? (status >= 500 ? 'server' : 'bad_request');
+}
+
+export function isMinerId(id) {
+  return Number.isFinite(id) || (typeof id === 'string' && id.trim() !== '' && id.isWellFormed()
+    && id !== '.' && id !== '..');
 }
 
 async function responseMessage(response) {
@@ -55,6 +75,15 @@ async function responseMessage(response) {
 function errorMessage(error, fallback) {
   if (typeof error?.message === 'string') return error.message;
   return typeof error === 'string' ? error : fallback;
+}
+
+async function readPaidResponse(response) {
+  const sources = new WeakMap();
+  const data = JSON.parse(await response.text(), function (key, value, context) {
+    if (key === 'cost_usd' && typeof value === 'number') sources.set(this, context?.source);
+    return value;
+  });
+  return { data, costSource: sources.get(data) };
 }
 
 export class Telegraph {
@@ -118,6 +147,9 @@ export class Telegraph {
    * @returns {Promise<Purchase | Failure>}
    */
   minerAsk(minerId, { intent, params, maxSpendUsd }) {
+    if (!isMinerId(minerId)) {
+      return Promise.resolve({ ...this.#failure('bad_request', null, 'Invalid miner ID'), chargeStatus: 'unpaid' });
+    }
     return this.#request(this.#backendBase, `/engine/ask/${encodeURIComponent(minerId)}`, {
       authorized: true,
       body: { intent, params, maxSpendUsd },
@@ -194,24 +226,40 @@ export class Telegraph {
         }, this.#timeoutMs);
       });
       const request = async () => {
-        response = await fetchImpl(`${base}${path}`, {
+        let url = `${base}${path}`;
+        const requestOptions = {
           method: paid ? 'POST' : 'GET',
           headers,
           body: encodedBody,
           signal: controller.signal,
           redirect: 'manual',
-        });
+        };
+        for (let redirects = 0; ; redirects++) {
+          response = undefined;
+          response = await fetchImpl(url, requestOptions);
+          if (paid || authorized || redirects >= maxPublicRedirects || !redirectStatuses.has(response.status)) break;
+          const next = sameOriginRedirect(url, response.headers.get('Location'));
+          if (!next) break;
+          url = next;
+        }
         if (!response.ok) {
           const message = await responseMessage(response);
           return fail(httpKind(response.status), response.status, message ?? `HTTP ${response.status}`);
         }
 
-        const data = await response.json();
-        if (!paid) return this.#redact(data);
-        if (usdToUnits(data?.cost_usd) === null) {
+        if (!paid) return this.#redact(await response.json());
+        const { data, costSource } = await readPaidResponse(response);
+        const evidence = {
+          minerId: data?.miner_id, intent: data?.intent, signalHash: data?.signal_hash,
+          payments: data?.fulfillment?.payments,
+        };
+        const cost = usdToUnits(data?.cost_usd);
+        if (cost === null || jsonNumberUsdToUnits(costSource) !== cost) {
           const failure = fail('server', response.status, 'Paid response has an invalid cost_usd');
-          return Number.isFinite(data?.cost_usd) && data.cost_usd >= 0
-            ? { ...failure, reportedCostUsd: data.cost_usd } : failure;
+          return this.#redact({ ...failure, ...evidence,
+            ...(Number.isFinite(data?.cost_usd) && data.cost_usd >= 0 ? { reportedCostUsd: data.cost_usd } : {}),
+            ...(costSource && costSource.length <= 128 ? { reportedCostText: costSource } : {}),
+          });
         }
         return this.#redact({
           ok: true,

@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Ledger } from '../../../packages/core/src/ledger.js';
 import { Telegraph } from '../../../packages/core/src/telegraph.js';
 import { startPage } from '../../test-support/web.js';
@@ -227,6 +230,12 @@ test('Config restores unknown-charge reservations from its existing ledger', asy
   assert.equal(first.calls.filter(({ method }) => method === 'POST').length, 1);
   const journal = await readFile(join(options.root, 'runs', `${held.runId}.jsonl`), 'utf8');
   assert.match(journal, /"kind":"charge_unknown".*"reservedUsd":0.01/);
+  const lookup = fake([]);
+  const audit = await new Ledger(options.root).verifyRun(held.runId, new Telegraph(lookup));
+  assert.deepEqual(audit, [{ line: 3, signalHash: 'signal-alpha',
+    status: 'pending_verification', evidenceStatus: 'verified' }]);
+  assert.equal(lookup.calls.length, 1);
+  assert.ok(lookup.calls[0].url.pathname.endsWith('/signal/signal-alpha'));
   const restored = join(options.root, 'restored');
   await mkdir(join(restored, 'runs'), { recursive: true });
   await writeFile(join(restored, 'runs', `${held.runId}.jsonl`), journal);
@@ -235,6 +244,73 @@ test('Config restores unknown-charge reservations from its existing ledger', asy
     budgetCaps: { ...caps, perDayUsd: 0.01 } });
   assert.equal(second.calls.filter(({ method }) => method === 'POST').length, 0);
   assert.match(refused.issues[0].message, /per_day/);
+});
+
+test('Config recovers a reservation after the process is killed during the paid POST', async (t) => {
+  const { root } = await workspace(t);
+  const env = { ...process.env, TELEGRAPH_API_KEY: key, CONFIG_BUYER_DATA_DIR: root };
+  const outputPath = join(root, 'output');
+  async function child(args) {
+    const output = await open(outputPath, 'w');
+    try {
+      const processUnderTest = spawn(process.execPath, args, { env, stdio: ['ignore', output.fd, 'inherit'] });
+      return await once(processUnderTest, 'close');
+    } finally {
+      await output.close();
+    }
+  }
+  const script = `
+    import { run } from ${JSON.stringify(new URL('../src/run.js', import.meta.url).href)};
+    import { writeFileSync } from 'node:fs';
+    const result = await run({ taskId: 'warning-trace' }, {
+      budgetCaps: { perCallUsd: 0.03, perRunUsd: 0.30, perDayUsd: 0.01 },
+      async fetchImpl(url, { method, body }) {
+        if (method === 'GET') return Response.json({ miners: [{ id: 'alpha' }, { id: 'beta' }] });
+        writeFileSync(process.env.CONFIG_BUYER_DATA_DIR + '/post-' + process.argv[1], body);
+        process.kill(process.pid, 'SIGKILL');
+      },
+    });
+    console.log(JSON.stringify(result));`;
+  const runProcess = (phase) => child(['--input-type=module', '--eval', script, phase]);
+  assert.deepEqual(await runProcess('first'), [null, 'SIGKILL']);
+  const sent = JSON.parse(await readFile(join(root, 'post-first'), 'utf8'));
+  assert.equal(sent.maxSpendUsd, 0.01);
+  const [file] = await readdir(join(root, 'runs'));
+  const records = (await readFile(join(root, 'runs', file), 'utf8')).trimEnd().split('\n').map(JSON.parse);
+  assert.equal(records.length, 2);
+  const [start, attempt] = records;
+  assert.equal(attempt.step, 'minerAskStarted');
+  assert.match(attempt.attemptId, /^[a-f0-9-]{36}$/);
+  assert.equal(attempt.reservedUsd, 0.01);
+  assert.equal(attempt.budgetDay, start.at.slice(0, 10));
+
+  assert.deepEqual(await runProcess('restart'), [0, null]);
+  const { issues } = JSON.parse(await readFile(outputPath, 'utf8'));
+  assert.equal(issues.length, 2);
+  assert.ok(issues.every(({ message }) => message.includes('per_day')));
+  await assert.rejects(readFile(join(root, 'post-restart')), { code: 'ENOENT' });
+
+  const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
+  const offline = 'data:text/javascript,globalThis.fetch=()=>{throw Error("Unexpected request")}';
+  assert.deepEqual(await child(['--import', offline, cli, '--verify-ledger', start.runId]), [1, null]);
+  assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')),
+    [{ line: 2, signalHash: null, status: 'pending_verification' }]);
+});
+
+test('Config restores settled and unpaid attempts exactly once', async (t) => {
+  const options = await workspace(t);
+  const result = await run(warning, { ...options, ...fake([traces[0], 402], { costs: [0.007] }) });
+  const file = `${result.runId}.jsonl`;
+  const journal = await readFile(join(options.root, 'runs', file), 'utf8');
+  const records = journal.trimEnd().split('\n').map(JSON.parse);
+  const attempts = records.filter(({ step }) => step === 'minerAskStarted');
+  const outcomes = records.filter(({ step }) => step === 'minerAsk');
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(outcomes.map(({ attemptId }) => attemptId), attempts.map(({ attemptId }) => attemptId));
+  const restored = join(options.root, 'restored');
+  await mkdir(join(restored, 'runs'), { recursive: true });
+  await writeFile(join(restored, 'runs', file), journal);
+  assert.equal(dayStore(restored).get(attempts[0].budgetDay), 7_000n);
 });
 
 test('Config restores each purchase against the UTC day on which it was reserved', async (t) => {
@@ -269,6 +345,62 @@ test('Config does not run a candidate when one paid answer is pending verificati
   assert.equal(result.purchases[0].candidate, null);
   assert.equal(result.purchases[0].fieldStatus.answer, 'pending_verification');
   assert.equal(result.issues[0].code, 'pending_verification');
+});
+
+test('Config cannot turn a repeated provider response into two votes', async (t) => {
+  const options = await workspace(t);
+  const mock = fake([traces[0], traces[0]]);
+  const result = await run(warning, { ...options, async fetchImpl(url, init) {
+    return mock.fetchImpl(init.method === 'POST' ? url.replace(/\/beta$/, '/alpha') : url, init);
+  } });
+  assert.equal(result.decision, 'HOLD');
+  assert.equal(result.verdict, 'UNKNOWN');
+  assert.equal(result.totalCostUsd, 0.02);
+  assert.deepEqual(result.checks, []);
+  assert.equal(result.purchases[1].minerId, 'beta');
+  assert.equal(result.issues[0].code, 'provider_mismatch');
+});
+
+test('Config keeps an incomplete pair of payments in the ledger and skips verification', async (t) => {
+  const options = await workspace(t);
+  const mock = fake([traces[0], traces[0]]);
+  const result = await run(warning, { ...options, async fetchImpl(url, init) {
+    const response = await mock.fetchImpl(url, init);
+    if (!url.endsWith('/alpha')) return response;
+    return Response.json({ ...await response.json(), fulfillment: { payments: [
+      { amount_uusdc: 5000, receipt_hash: 'receipt-alpha' }, { amount_uusdc: 5000 },
+    ] } });
+  } });
+  assert.equal(result.decision, 'HOLD');
+  assert.equal(result.verdict, 'UNKNOWN');
+  assert.deepEqual(result.checks, []);
+  assert.equal(result.totalCostUsd, 0.02);
+  const journal = await readFile(join(options.root, 'runs', `${result.runId}.jsonl`), 'utf8');
+  const record = journal.trimEnd().split('\n').map(JSON.parse).find(({ step }) => step === 'minerAsk');
+  assert.equal(record.costUsd, 0.01);
+  assert.equal(record.kind, 'pending_verification');
+  assert.deepEqual(record.receiptHashes, ['receipt-alpha']);
+  assert.equal(record.paymentCount, 2);
+  assert.equal(record.missingReceiptCount, 1);
+});
+
+test('Config keeps and verifies hashes longer than 300 characters', async (t) => {
+  const options = await workspace(t);
+  const mock = fake([traces[0], traces[0]]);
+  const signal = 's'.repeat(301);
+  const receipt = 'r'.repeat(301);
+  const result = await run(warning, { ...options, async fetchImpl(url, init) {
+    const response = await mock.fetchImpl(url, init);
+    return url.endsWith('/alpha') ? Response.json({ ...await response.json(), signal_hash: signal,
+      fulfillment: { payments: [{ receipt_hash: receipt }] } }) : response;
+  } });
+  assert.equal(result.decision, 'VERIFIED');
+  assert.equal(result.purchases[0].signalHash, signal);
+  assert.deepEqual(result.purchases[0].receiptHashes, [receipt]);
+  const rows = await new Ledger(options.root).verifyRun(result.runId, {
+    getSignal: async (hash) => ({ hash, receipt_hash: hash === signal ? receipt : 'receipt-beta' }),
+  });
+  assert.deepEqual(rows.map(({ status }) => status), ['verified', 'verified']);
 });
 
 test('only the public question is sent, with two distinct paid miners and receipts', async (t) => {
@@ -444,6 +576,30 @@ test('Config checks the run token before contacting Telegraph on either HTTP ent
   assert.equal((await callEndpoint(local, 'GET', '/api/config')).status, 200);
 });
 
+test('Config returns the same keyed run after a purchase response is lost', async (t) => {
+  const options = await workspace(t);
+  const previous = process.env;
+  process.env = { ...previous, CONFIG_BUYER_DATA_DIR: options.root };
+  t.after(() => { process.env = previous; });
+  const mock = fake([]);
+  let posts = 0;
+  const fetchImpl = (url, init) => {
+    if (init.method === 'GET') return mock.fetchImpl(url, init);
+    posts++;
+    throw new Error('Lost response');
+  };
+  t.mock.method(globalThis, 'fetch', fetchImpl);
+  const local = createAppServer({ ...options, fetchImpl }).listeners('request')[0];
+  const headers = { 'idempotency-key': 'config-retry1' };
+  const first = await callEndpoint(local, 'POST', '/api/run', warning, false, headers);
+  const retry = await callEndpoint(vercel, 'POST', '/api/run', warning, true, headers);
+  assert.equal(first.status, 200);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.runId, first.body.runId);
+  assert.deepEqual(retry.body.pendingCharges, first.body.pendingCharges);
+  assert.equal(posts, 1);
+});
+
 test('local HTTP routes serve the app, catalogue and persisted runs', async (t) => {
   const options = await workspace(t);
   const server = createAppServer({ ...options, ...fake([traces[0], traces[0]]) });
@@ -533,7 +689,7 @@ test('verify page renders flags intact and distinguishes live, recorded and unsu
     '/api/runs/saved': result,
   };
   const { get, event } = await startPage(script, routes, (get) => { get('task').value = 'heap-limit'; });
-  assert.match(get('spend-notice').textContent, /Up to 0\.30 test USDC per run/);
+  assert.match(get('spend-notice').textContent, /Bid budget per run is 0\.30 test USDC/);
   assert.ok(get('question').children.some((child) =>
     child.tagName === 'code' && child.textContent === '--max-old-space-size=128'));
   await event('run-form', 'submit');
@@ -542,8 +698,35 @@ test('verify page renders flags intact and distinguishes live, recorded and unsu
   const saved = await startPage(script, routes, (get, location) => { location.search = '?run=saved'; });
   assert.match(saved.get('purchase-summary').textContent, /^Recorded run · .* UTC/);
 
+  result = await run(warning, { ...options, ...fake([traces[0]], { costs: [0.04] }) });
+  await event('run-form', 'submit');
+  assert.match(get('purchase-summary').textContent, /^Reported charge of 0\.04 test USDC exceeded a limit · purchases stopped/);
+
   result = { ...result, purchases: [] };
   await event('run-form', 'submit');
   assert.equal(get('purchase-summary').textContent, 'No purchase completed');
   assert.equal(get('purchase-table').hidden, true);
+});
+
+test('Config shows the reserved amount on a new or recorded run with an unknown charge', async (t) => {
+  const options = await workspace(t);
+  const mock = fake([]);
+  const result = await run(warning, { ...options, fetchImpl: (url, init) => {
+    if (init.method === 'POST') throw new Error('Lost response');
+    return mock.fetchImpl(url, init);
+  } });
+  assert.deepEqual(result.pendingCharges, { count: 1, reservedUsd: 0.01, reason: 'charge_unknown' });
+  const routes = {
+    '/api/config': { perRunCapTestUsdc: 0.30 }, '/api/tasks': { tasks: listTasks() },
+    '/api/run': result, '/api/runs': dashboard(options.root),
+    '/api/runs/saved': getRun(options.root, result.runId),
+  };
+  const script = new URL('../web/app.js', import.meta.url);
+  const page = await startPage(script, routes);
+  await page.event('run-form', 'submit');
+  const saved = await startPage(script, routes, (get, location) => { location.search = '?run=saved'; });
+  for (const { get } of [page, saved]) {
+    assert.match(get('purchase-summary').textContent, /^Charge outcome unknown · 0\.01 test USDC reserved · purchases stopped$/);
+    assert.equal(get('purchases-empty').textContent, 'No confirmed receipts for this run.');
+  }
 });

@@ -63,7 +63,8 @@ export function readRun(id, directory = ledgerDirectory()) {
 
 function outcomeForCheck(machine, result, field, unit, scale, events) {
   const { value, verdict } = result.fields[field];
-  const failed = events.find((event) => !event.ok || event.kind === 'charge_exceeded');
+  const failed = events.find(({ kind }) => kind === 'charge_unknown')
+    ?? events.find((event) => !event.ok || event.kind === 'charge_exceeded');
   if (failed) {
     const cause = failed.ok ? `The reported cost exceeded a cap or the bid (${failed.reason}).`
       : budgetReasons[failed.reason] ?? `Purchase failed (${failed.kind}).`;
@@ -88,11 +89,12 @@ function outcomeForCheck(machine, result, field, unit, scale, events) {
  * @param {{
  *   mode?: 'fixture' | 'testnet', fetchImpl?: typeof fetch, directory?: string,
  *   daySpendStore?: import('../../../packages/core/src/budget.js').DaySpendStore,
- *   forkImpl?: typeof import('node:child_process').fork
+ *   forkImpl?: typeof import('node:child_process').fork, runId?: string
  * }} [options]
  */
 export async function runFleet(rawInput, {
   mode = process.env.FLEET_MODE || 'fixture', fetchImpl, directory = ledgerDirectory(), daySpendStore, forkImpl,
+  runId = randomUUID(),
 } = {}) {
   const input = validateInput(rawInput);
   if (!['fixture', 'testnet'].includes(mode)) throw new Error('FLEET_MODE must be fixture or testnet.');
@@ -107,7 +109,6 @@ export async function runFleet(rawInput, {
   const store = daySpendStore ?? (mode === 'fixture' ? fixtureDaySpend : undefined);
   const budget = new Budget({ ...caps, perRunUsd: runCap }, store);
   const ledger = new Ledger(directory);
-  const runId = randomUUID();
   const machines = [];
   const receipts = [];
   let spend = 0n;
@@ -126,7 +127,8 @@ export async function runFleet(rawInput, {
     function stop(status, code, reason, { field, unit } = location) {
       ledger.add({ step: `${id}.request`, intent: expected.intent, minerId: null,
         ok: false, kind: status === 'refused' ? 'request_refused' : 'request_failed', reason: `${code}: ${reason}` });
-      return { status, code, reason, field, unit, costUsd: 0, evidence: noEvidence(`${machine.subject} input unavailable. ${reason}`) };
+      return { status, code, reason, boughtCount: 0, field, unit, costUsd: 0,
+        evidence: noEvidence(`${machine.subject} input unavailable. ${reason}`) };
     }
 
     async function route(request) {
@@ -202,15 +204,16 @@ export async function runFleet(rawInput, {
         });
       }
       const evidence = outcomeForCheck(machine, result, field, unit, scale, events);
-      const refused = events.every((event) => event.kind === 'budget_refused');
-      const bought = result.purchases.length > 0;
-      const unusable = events.find(({ kind }) => kind === 'charge_exceeded' || kind === 'pending_verification');
-      return {
-        status: bought ? 'bought' : refused ? 'refused' : 'failed',
-        code: unusable?.kind ?? (bought ? 'approved' : refused ? events[0].reason : 'purchase_failed'),
-        reason: bought && !unusable ? approval : evidence.reason,
-        field, unit, costUsd: result.totalCostUsd, evidence,
-      };
+      const unknown = events.find(({ kind }) => kind === 'charge_unknown');
+      const refused = events.find(({ kind }) => kind === 'budget_refused');
+      const boughtCount = result.purchases.length;
+      const unusable = events.find(({ ok, kind }) => ok && kind);
+      let router = boughtCount ? { status: 'bought', code: 'approved', reason: approval }
+        : { status: 'failed', code: 'purchase_failed', reason: evidence.reason };
+      if (unknown) router = { status: 'failed', code: unknown.kind, reason: evidence.reason };
+      else if (unusable) router = { status: 'bought', code: unusable.kind, reason: evidence.reason };
+      else if (refused) router = { status: 'refused', code: refused.reason, reason: budgetReasons[refused.reason] ?? evidence.reason };
+      return { ...router, boughtCount, field, unit, costUsd: result.totalCostUsd, evidence };
     }
 
     let request;
@@ -223,7 +226,7 @@ export async function runFleet(rawInput, {
       ? await route(request)
       : stop('failed', 'worker_request', 'The machine could not send a valid IPC request.');
 
-    const { evidence, status, code, reason, costUsd, field, unit } = routed;
+    const { evidence, status, code, reason, boughtCount, costUsd, field, unit } = routed;
     let outcome;
     if (request && code !== 'worker_request') {
       try {
@@ -239,7 +242,7 @@ export async function runFleet(rawInput, {
     }
     const confirmed = outcome ?? chooseAction(id, noEvidence(code === 'worker_request'
       ? evidence.reason : `${machine.subject} decision held because the machine did not confirm its action over IPC.`));
-    return { ...base, router: { status, code, reason }, field, unit, ...confirmed,
+    return { ...base, router: { status, code, reason, boughtCount }, field, unit, ...confirmed,
       value: evidence.value, verdict: evidence.verdict, costUsd };
   }
 
@@ -259,6 +262,7 @@ export async function runFleet(rawInput, {
     const spentUsd = unitsToUsd(spend);
     result = {
       runId, network: 'testnet', mode, scenario: input.scenario, completedAt: new Date().toISOString(),
+      pendingCharges: budget.pendingCharges,
       budget: { requestedUsd: input.budgetUsd, limitUsd: runCap, spentUsd, remainingUsd: budget.remainingRunUsd },
       usefulOutcomes, costPerUsefulOutcomeUsd: usefulOutcomes ? usd(spentUsd / usefulOutcomes) : null,
       machines, receipts,

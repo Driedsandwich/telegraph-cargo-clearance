@@ -5,12 +5,15 @@ only built-in APIs.
 
 ## Run the tests
 
+From the repository root, run the core suite in its package directory.
+
 ```sh
-node --test
+(cd packages/core && node --test)
 ```
 
 The tests inject fake fetch implementations and use temporary ledger directories.
-They run offline and require no credentials.
+They run offline and require no credentials. Expect exit 0. On Node.js 26.13.0
+the default runner reported one passing test file.
 
 ## Modules
 
@@ -60,6 +63,10 @@ nonnegative amount outside the supported range as `reportedCostUsd`. The day sto
 the exact total can be represented and bigint millionths otherwise.
 
 ## Cross-check a run
+
+The example defines a function in a module inside `packages/core` so the
+relative imports resolve. A call requires a Telegraph client, a run ID, miner
+IDs and a writable working directory. The core tests supply fake responses.
 
 ```js
 import { Budget } from './src/budget.js';

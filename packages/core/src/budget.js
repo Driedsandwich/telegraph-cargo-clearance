@@ -50,6 +50,8 @@ export class Budget {
   #store;
   #runSpend = 0n;
   #stopReason = null;
+  #pendingChargeCount = 0;
+  #reservedUnits = 0n;
   #perRunUnits;
   #perCallUnits;
   #perDayUnits;
@@ -66,6 +68,11 @@ export class Budget {
 
   get stopReason() {
     return this.#stopReason;
+  }
+
+  get pendingCharges() {
+    if (this.#pendingChargeCount === 0) return undefined;
+    return { count: this.#pendingChargeCount, reservedUsd: unitsToUsd(this.#reservedUnits), reason: 'charge_unknown' };
   }
 
   get remainingRunUsd() {
@@ -116,6 +123,8 @@ export class Budget {
   settle({ day, bidUsd }, costUsd) {
     if (costUsd === undefined) {
       this.#record(bidUsd, day);
+      this.#reservedUnits += usdToUnits(bidUsd);
+      this.#pendingChargeCount++;
       this.stopPurchases('charge_unknown');
       return 'charge_unknown';
     }

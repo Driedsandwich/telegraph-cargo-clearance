@@ -1,37 +1,26 @@
 # Reproduce and audit a Telegraph run
 
-Use Node.js 22 or later and npm. Run the commands from the repository root at [FILL: submitted revision]. The apps use built-in Node.js modules and bundled code. The offline examples need no account or package installs.
+Use Node.js 22 or later and npm. Run the commands from the repository root. The final submission revision is unconfirmed [FILL: submitted revision]. The apps use built-in Node.js modules and bundled code. The offline examples need Bash, `env -u`, `mktemp` and writable temporary space.
 
 ## Reproduce a failure offline
 
-Run `npm test` for the full suite. Run any of these shorter demonstrations on its own. The Fleet result below assumes the default budget caps.
+Start with the [root guide](../README.md#try-it-offline) for the three keyless CLI blocks and full test suite. The Cargo refusal and Config HOLD each exit 2. The blocks check that exit code so they can run in a Bash session with `set -e`. Fleet exits 0 and writes five fixture purchase rows and a drone refusal. Use the app guides to [sum the Fleet fixture ledger](../apps/fleet-budget/README.md#budget-and-ledger) or [check the Config HOLD ledger](../apps/config-buyer/README.md#budget-and-evidence).
 
-### Cargo Clearance
-
-```bash
-env -u TELEGRAPH_API_KEY node apps/cargo-clearance/cli.js apps/cargo-clearance/examples/zero-tons.json
-node --test --test-name-pattern='HOLD names the disagreement|Cargo holds answers' apps/cargo-clearance/test/cargo.test.js
-```
-
-The first command returns `REFUSED`, exits 2 and creates no ledger. Validation stops before miner discovery. The tests inject replies to show HOLD for conflicting corridor answers and for missing purchase hashes. [Cargo guide](../apps/cargo-clearance/README.md)
-
-### Fleet Budget
+For more failure cases, run these tests with injected responses.
 
 ```bash
-fleet_demo_dir=$(mktemp -d)
-env -u TELEGRAPH_API_KEY FLEET_MODE=fixture FLEET_LEDGER_DIR="$fleet_demo_dir" \
-  node apps/fleet-budget/src/cli.js apps/fleet-budget/examples/guardrails.json
+env -u TELEGRAPH_API_KEY node --test-name-pattern='HOLD names the disagreement|Cargo holds answers' \
+  apps/cargo-clearance/test/cargo.test.js
 ```
 
-Expect `mode: fixture`. The rover takes the route, the station shows `DISAGREE` and waits to charge, and the router refuses the drone's request on value. The drone shows `UNKNOWN` and stays grounded. Inspect the simulated attempts and refusal in `$fleet_demo_dir/runs/`. The charges and hashes in this mode are synthetic. [Fleet guide](../apps/fleet-budget/README.md)
-
-### Config Buyer
+Cargo reports two passing tests and exits 0. The tests assert HOLD for conflicting corridor answers and for missing purchase hashes.
 
 ```bash
-node --test --test-name-pattern='split answers can produce a proof|Config does not run a candidate' apps/config-buyer/test/config-buyer.test.js
+env -u TELEGRAPH_API_KEY node --test-name-pattern='split answers can produce a proof|Config does not run a candidate' \
+  apps/config-buyer/test/config-buyer.test.js
 ```
 
-The split-vote test runs a real local check with fake Telegraph replies. One candidate passes while the overall decision is HOLD. The missing-evidence test returns `UNKNOWN` and HOLD with no local trial. [Config guide](../apps/config-buyer/README.md)
+Config reports two passing tests and exits 0. The split-vote test runs a real local check with fake Telegraph replies. One candidate passes while the overall decision is HOLD. The missing-evidence test asserts `UNKNOWN` and HOLD with no local trial.
 
 ## Configure a testnet run
 
@@ -69,15 +58,9 @@ Choose one command. These commands use the funded key and can place paid testnet
 1. Copy the run ID. Open `runs/<run-id>.jsonl` in the same data directory. Cargo uses `CARGO_LEDGER_DIR` and Fleet uses `FLEET_LEDGER_DIR`, both defaulting locally to the current directory. Config uses `CONFIG_BUYER_DATA_DIR`, defaulting to `apps/config-buyer`.
 2. Match the input and closing result to the events. Record the intent, parameters, miner ID, attempt status, reported cost, signal hash and receipt hashes. The app's run ID ties the records together. Capture the ranked miner list separately when documenting selection. The ledgers do not store that list.
 3. Treat HTTP 402 as `payment_required`, an unpaid attempt with zero recorded charge and no receipt. Keep it in the failure record. Tally miner events with valid reported charges (`ok: true`) separately from the subset with matching hashes. Count reported charges for unusable paid answers in spend. Record an unknown charge as unresolved and show its reservation separately. Reconcile it with the provider before repeating the purchase.
-4. Substitute the run ID below and use the same ledger settings. These commands read public testnet signals. Fleet fixture hashes belong with the fixture evidence.
+4. Use the command for your app and paste the testnet run ID when prompted. Run it with the same ledger directory settings. The commands read public testnet signals and require connectivity. Fleet fixture hashes belong with the fixture evidence. [Cargo lookup](../apps/cargo-clearance/README.md#inspect-the-ledger) · [Fleet lookup](../apps/fleet-budget/README.md#budget-and-ledger) · [Config lookup](../apps/config-buyer/README.md#budget-and-evidence)
 
-| App | Hash lookup command |
-| --- | --- |
-| Cargo | `node apps/cargo-clearance/cli.js --verify RUN_ID` |
-| Fleet | `node apps/fleet-budget/src/cli.js --verify-ledger RUN_ID` |
-| Config | `node apps/config-buyer/cli.js --verify-ledger RUN_ID` |
-
-The lookup calls `GET /engine/v1/signal/{hash}`. A row is `verified` when the response identifies the same signal and the full receipt-hash set matches. An unresolved charge or missing local hashes yields `pending_verification`. A differing or incomplete lookup yields `mismatch`. A 404 yields `not_found`. Other lookup failures yield `error`. Each of those four statuses gives a nonzero exit. An empty result means there were no eligible rows. The check covers reported hashes. Receipt amounts, settlement and payload rehashing are outside its scope.
+For rows with lookup evidence, the verifier calls `GET /engine/v1/signal/{hash}`. A row is `verified` when the response identifies the same signal and the full receipt-hash set matches. An unresolved charge or missing local hashes yields `pending_verification`. A differing or incomplete lookup yields `mismatch`. A 404 yields `not_found`. Other lookup failures yield `error`. Each of those four statuses gives a nonzero exit. An empty result `[]` exits 0 with zero hashes checked, as in the Config HOLD ledger. The check covers reported hashes. Receipt amounts, settlement and payload rehashing are outside its scope.
 
 For the submission, capture [FILL: redacted typed requests, miner identities and ranking], [FILL: live purchase count and counting rule], [FILL: signal/receipt hashes, lookup outputs and redacted ledger], [FILL: total and app-specific test USDC spend] and [FILL: end-to-end elapsed time and measurement method]. For CLI timing, measure from command start to process exit and record the Node version. Label live, fixture and injected-test evidence at the point of use. Report a failure, including its reason and resulting decision. See each app's submission draft for its video and reviewer instructions.
 

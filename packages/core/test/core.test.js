@@ -77,7 +77,7 @@ async function check(t, respond, minerIds, options = {}) {
     telegraph, budget, ledger, intent, params, minerIds, fields: [price], ...options,
   });
   ledger.close({ totalCostUsd: result.totalCostUsd });
-  return { result, calls, readFiles, readLines };
+  return { result, calls, ledger, readFiles, readLines };
 }
 
 test('public reads use the node, paid and account calls authenticate on the backend', async () => {
@@ -131,6 +131,35 @@ test('public reads use the node, paid and account calls authenticate on the back
   assert.equal(calls[6].method, 'POST');
   assert.equal(calls[6].headers['Content-Type'], 'application/json');
   assert.deepEqual(JSON.parse(calls[6].body), { intent, params, query: 'BTC price', maxSpendUsd: 0.02 });
+});
+
+test('invalid miner paths are unpaid before transport and leave the next bid available', async (t) => {
+  const { result, calls, readLines } = await check(t, () => paid('p1', { price_usd: 100 }),
+    ['\ud800', '..', 'p1'], { budget: new Budget({ ...caps, perRunUsd: 0.01 }, new Map()) });
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].url.endsWith('/ask/p1'));
+  assert.equal(result.totalCostUsd, 0.01);
+  const failures = readLines().slice(1, 3);
+  assert.deepEqual(failures.map(({ kind }) => kind), ['bad_request', 'bad_request']);
+  assert.ok(failures.every(({ reservedUsd }) => reservedUsd === undefined));
+});
+
+test('paid JSON rejects a cost rounded down by Number while accepting exact millionths', async (t) => {
+  async function response(miner, source) {
+    const json = await paid(miner, { price_usd: 100 }).text();
+    return new Response(json.replace('"cost_usd":0.01', `"cost_usd":${source}`));
+  }
+  const excessive = '0.0100000000000000001';
+  const invalid = await check(t, () => response('p1', excessive), ['p1', 'p2']);
+  assert.equal(invalid.calls.length, 1);
+  assert.equal(invalid.result.totalCostUsd, 0);
+  assert.equal(invalid.readLines()[1].kind, 'charge_unknown');
+  assert.equal(invalid.readLines()[1].reportedCostText, excessive);
+  assert.equal(invalid.readLines()[1].reservedUsd, 0.01);
+
+  const exact = await check(t, (call, index) => response(`p${index}`, index === 1 ? '1e-2' : '0.0100000'), ['p1', 'p2']);
+  assert.equal(exact.calls.length, 2);
+  assert.equal(exact.result.totalCostUsd, 0.02);
 });
 
 test('402 is a failed event and leaves the run and day budgets untouched', async (t) => {
@@ -307,6 +336,30 @@ test('numeric cross-check reports disagreement outside tolerance', async (t) => 
   assert.equal(result.fields.price_usd.spread, 50);
 });
 
+test('cross-check requires the requested miner and intent and rejects reused signals or receipts', async (t) => {
+  const ids = ['p1', 'p2', 'p3', 'p4', 'p5'];
+  const { result, ledger, readLines } = await check(t, (call, index) => {
+    const miner = index === 2 ? 'p1' : ids[index - 1];
+    const extras = [
+      {}, {}, { intent: 'another_intent' }, { signal_hash: '0xsignal-p1' },
+      { fulfillment: { payments: [{ receipt_hash: '0xreceipt-p1' }] } },
+    ];
+    return paid(miner, { price_usd: 100 }, extras[index - 1]);
+  }, ids);
+  assert.equal(result.totalCostUsd, 0.05);
+  assert.equal(result.fields.price_usd.verdict, 'UNKNOWN');
+  assert.deepEqual(result.fields.price_usd.values.map(({ status }) => status),
+    ['ok', 'provider_mismatch', 'provider_mismatch', 'duplicate_evidence', 'duplicate_evidence']);
+  const records = readLines();
+  assert.equal(records[2].minerId, 'p2');
+  assert.equal(records[2].returnedMinerId, 'p1');
+  assert.equal(records[3].returnedIntent, 'another_intent');
+  const verification = await ledger.verifyRun('sample', {
+    getSignal: async (hash) => ({ hash, receipt_hash: hash.replace('signal', 'receipt') }),
+  });
+  assert.deepEqual(verification.map(({ status }) => status), ['verified', 'mismatch', 'mismatch', 'mismatch', 'mismatch']);
+});
+
 test('an unfulfilled field leaves one usable answer and an UNKNOWN verdict', async (t) => {
   const { result } = await check(t, (call, index) => paid(`p${index}`, { price_usd: 100 }, {
     field_status: { price_usd: index === 1 ? 'ok' : 'unfulfilled' },
@@ -394,6 +447,33 @@ test('a pre-response network error retries a GET once and never retries paid POS
   assert.equal(failure.status, null);
   assert.ok(!JSON.stringify(failure).includes(apiKey));
   assert.equal(broken.calls.length, 2);
+});
+
+test('public miner and signal GETs follow same-origin redirects while paid and cross-origin requests stop', async (t) => {
+  const redirect = (location) => new Response(null, { status: 307, headers: { Location: location } });
+  const { telegraph, calls } = mockClient(({ url, method }) => {
+    const path = new URL(url).pathname;
+    if (method === 'POST') return redirect('/engine/ask/p2');
+    if (path.endsWith('/miners')) return redirect('/public-miners');
+    if (path === '/public-miners') return Response.json({ miners: [{ id: 'p1' }] });
+    if (path === '/engine/v1/signal/signal') return redirect('/public-signal');
+    if (path === '/public-signal') return Response.json({ hash: 'signal', receipt_hash: 'receipt' });
+    if (path === '/engine/v1/signal/cross-origin') return redirect('https://example.invalid/receipt');
+    if (path === '/engine/v1/signal/loop') return redirect(path);
+    assert.fail(`Unexpected request to ${url}`);
+  });
+  assert.deepEqual((await telegraph.listMiners(intent)).miners, [{ id: 'p1' }]);
+  const { ledger } = newRun(t);
+  ledger.add({ step: 'minerAsk', intent, minerId: 'p1', ok: true, signalHash: 'signal', receiptHashes: ['receipt'] });
+  ledger.close({});
+  const [row] = await ledger.verifyRun('sample', telegraph);
+  assert.equal(row.status, 'verified');
+  assert.equal((await telegraph.getSignal('cross-origin')).status, 307);
+  assert.equal((await telegraph.getSignal('loop')).status, 307);
+  assert.equal((await telegraph.minerAsk('p1', { intent })).chargeStatus, 'unknown');
+  assert.equal(calls.filter(({ method }) => method === 'POST').length, 1);
+  assert.equal(calls.filter(({ url }) => url.endsWith('/loop')).length, 5);
+  assert.ok(calls.filter(({ method }) => method === 'GET').every(({ headers }) => !headers.Authorization));
 });
 
 test('HTTP errors, a request timeout and a bad response body do not retry', async () => {
@@ -505,6 +585,34 @@ test('verifyRun requires the matching signal and full receipt hash set', async (
   assert.equal(calls.length, 7);
   assert.ok(calls.every(({ headers }) => headers.Authorization === undefined));
   assert.deepEqual(readFiles(), original);
+});
+
+test('ledger ignores null receipt fields and rejects conflicting receipt formats', async (t) => {
+  const { ledger } = newRun(t);
+  ledger.add({ step: 'minerAsk', intent, minerId: 'p1', ok: true, signalHash: 'signal', receiptHashes: ['r1', 'r2'] });
+  ledger.close({});
+  const complete = { payments: [{ receipt_hash: 'r2' }, { receipt_hash: 'r1' }] };
+  for (const [response, status] of [
+    [{ receipt_hashes: null, receipt_hash: null, fulfillment: complete }, 'verified'],
+    [{ receipt_hash: 'r2', fulfillment: complete }, 'verified'],
+    [{ receipt_hash: 'other', fulfillment: complete }, 'mismatch'],
+    [{ receipt_hashes: ['r1', 'r2'], fulfillment: { payments: [{ receipt_hash: 'other' }] } }, 'mismatch'],
+  ]) {
+    const [row] = await ledger.verifyRun('sample', { getSignal: async (hash) => ({ hash, ...response }) });
+    assert.equal(row.status, status, JSON.stringify(response));
+  }
+});
+
+test('ledger requires exact receipt-set equality regardless of order', async (t) => {
+  const { ledger } = newRun(t);
+  ledger.add({ step: 'minerAsk', intent, minerId: 'p1', ok: true, signalHash: 'signal', receiptHashes: ['r1', 'r2'] });
+  ledger.close({});
+  for (const [receipt_hashes, status] of [
+    [['r1', 'r2', 'extra'], 'mismatch'], [['r1'], 'mismatch'], [['r2', 'r1'], 'verified'],
+  ]) {
+    const [row] = await ledger.verifyRun('sample', { getSignal: async (hash) => ({ hash, receipt_hashes }) });
+    assert.equal(row.status, status, JSON.stringify(receipt_hashes));
+  }
 });
 
 test('ledger creation uses owner-only permissions even with a permissive umask', { skip: process.platform === 'win32' }, (t) => {

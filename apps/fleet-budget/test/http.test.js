@@ -46,6 +46,30 @@ test('Fleet applies the optional run token to local and serverless POSTs', async
   assert.equal((await request(handleRequest, 'GET', '/api/config')).code, 200);
 });
 
+test('Fleet returns a keyed run without another purchase when the same request is redelivered', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fleet-idempotency-'));
+  const previous = process.env;
+  process.env = { ...previous, FLEET_LEDGER_DIR: directory, FLEET_MODE: 'testnet', TELEGRAPH_API_KEY: 'fleet-idempotency1' };
+  t.after(() => {
+    process.env = previous;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const mock = fixtureFetch(example.scenario);
+  let posts = 0;
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    if (init.method === 'GET') return mock(url, init);
+    posts++;
+    throw new Error('Lost response');
+  });
+  const options = { parsed: example, headers: { 'idempotency-key': 'fleet-retry1' } };
+  const first = await request(handleRequest, 'POST', '/api/run', options);
+  const retry = await request(vercel, 'POST', '/api/run', options);
+  assert.equal(first.code, 200);
+  assert.equal(retry.code, 200);
+  assert.equal(JSON.parse(retry.body).runId, JSON.parse(first.body).runId);
+  assert.equal(posts, 1);
+});
+
 test('HTTP server serves the console and round-trips a completed run, and Vercel uses the same contract', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'fleet-http-'));
   const previous = process.env;
@@ -209,6 +233,11 @@ test('console discloses mode and effective cap and identifies fixture, live and 
   assert.equal(get('run-result').textContent, 'Live testnet run · 2 receipts · 2026-12-01 03:04:05 UTC');
   assert.match(get('lanes').textContent, /Bought/);
 
+  const overcharge = { ...result.receipts[0], fieldStatus: 'charge_exceeded', costUsd: 0.04 };
+  result = { ...result, receipts: [overcharge] };
+  await event('run-form', 'submit');
+  assert.equal(get('run-result').textContent, 'Reported charge of 0.04 test USDC exceeded a limit · purchases stopped');
+
   result = { ...result, receipts: [], machines: [] };
   await event('run-form', 'submit');
   assert.equal(get('run-result').textContent, 'No purchase completed');
@@ -225,8 +254,8 @@ test('live testnet mode shows the effective per-run cap next to the run button',
     get('input-panel').hidden = true;
   });
   assert.equal(get('run-mode').textContent, 'Live testnet');
-  assert.match(get('spend-notice').textContent, /Spends test USDC on Telegraph testnet \(no real money\)\. Up to 0\.07 test USDC per run/);
+  assert.match(get('spend-notice').textContent, /Spends test USDC on Telegraph testnet \(no real money\)\. Bid budget per run is 0\.07 test USDC/);
   get('run-input').value = '{"budgetUsd":0.021}';
   await event('run-input', 'input');
-  assert.match(get('spend-notice').textContent, /Up to 0\.021 test USDC per run/);
+  assert.match(get('spend-notice').textContent, /Bid budget per run is 0\.021 test USDC/);
 });

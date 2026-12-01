@@ -122,7 +122,8 @@ function dashboard({ leaderboard, recentRuns }) {
 }
 
 function showRun(run, recorded = false) {
-  const { decision, purchases, verdict, checks, issues, verifiedCandidate, task, nodeVersion } = run;
+  const { decision, purchases, verdict, checks, issues, verifiedCandidate, task, nodeVersion, pendingCharges } = run;
+  const overcharge = purchases.find(({ fieldStatus }) => fieldStatus.answer === 'charge_exceeded');
   nodes.decision.textContent = decision;
   nodes.decision.className = decision === 'VERIFIED' ? 'positive' : 'hold';
   nodes['decision-detail'].textContent = decision === 'HOLD' && verifiedCandidate
@@ -132,16 +133,24 @@ function showRun(run, recorded = false) {
   const time = run.completedAt.replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC');
   const status = nodes['purchase-summary'];
   status.className = 'result-status';
-  status.dataset.state = recorded ? 'recorded' : purchases.length ? 'live' : 'no-purchase';
-  status.textContent = recorded ? `Recorded run · ${time}` : purchases.length
-    ? `Live testnet run · ${receiptCount} receipts · ${time}` : 'No purchase completed';
-  if (purchases.length || recorded) {
+  if (pendingCharges) {
+    status.dataset.state = 'charge-unknown';
+    status.textContent = `Charge outcome unknown · ${pendingCharges.reservedUsd} test USDC reserved · purchases stopped`;
+  } else if (overcharge) {
+    status.dataset.state = 'charge-exceeded';
+    status.textContent = `Reported charge of ${overcharge.costUsd} test USDC exceeded a limit · purchases stopped`;
+  } else {
+    status.dataset.state = recorded ? 'recorded' : purchases.length ? 'live' : 'no-purchase';
+    status.textContent = recorded ? `Recorded run · ${time}` : purchases.length
+      ? `Live testnet run · ${receiptCount} receipts · ${time}` : 'No purchase completed';
+  }
+  if (purchases.length || (recorded && !pendingCharges)) {
     status.append(node('small', purchases.length ? `${purchases.length} paid · ${verdict}` : 'No purchase completed'));
   }
   nodes.purchases.replaceChildren(...purchases.map(purchaseRow));
   nodes['purchase-table'].hidden = purchases.length === 0;
   nodes['purchases-empty'].hidden = purchases.length !== 0;
-  nodes['purchases-empty'].textContent = 'No paid answers or receipts for this run.';
+  nodes['purchases-empty'].textContent = pendingCharges ? 'No confirmed receipts for this run.' : 'No paid answers or receipts for this run.';
   nodes['check-meta'].textContent = `${task.title} · Node ${nodeVersion}${checks.length ? '' : ' · No candidate executed'}`;
   nodes.issues.hidden = issues.length === 0;
   nodes.issues.replaceChildren(...issues.map(({ input, minerId, message }) =>
@@ -173,7 +182,7 @@ nodes['run-form'].addEventListener('submit', async (event) => {
   try {
     const result = await request('/api/run', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
       body: JSON.stringify(input),
     });
     showRun(result);
@@ -196,7 +205,7 @@ async function init() {
   if (!Number.isFinite(perRunCapTestUsdc)) throw new Error('The testnet spending cap could not be loaded.');
   const cap = Number(perRunCapTestUsdc.toFixed(2)) === perRunCapTestUsdc
     ? perRunCapTestUsdc.toFixed(2) : String(perRunCapTestUsdc);
-  nodes['spend-notice'].textContent = `Spends test USDC on Telegraph testnet (no real money). Up to ${cap} test USDC per run.`;
+  nodes['spend-notice'].textContent = `Spends test USDC on Telegraph testnet (no real money). Bid budget per run is ${cap} test USDC. A reported charge can exceed the bid.`;
   for (const task of tasks) taskMap.set(task.id, task);
   nodes.task.replaceChildren(...tasks.map(({ title, id }) => {
     const option = node('option', title);

@@ -43,6 +43,7 @@ export async function startPage(script, routes, setup = () => {}) {
     document,
     location,
     history: { replaceState() {} },
+    crypto: globalThis.crypto,
     URL,
     URLSearchParams,
     FormData: class { constructor() { return []; } },

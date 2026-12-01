@@ -45,8 +45,11 @@ function lane(machine, receipts, fixture) {
   const data = element('dl');
   const query = Object.values(machine.request.params).join(machine.id === 'rover' ? ' → ' : ' · ');
   detail(data, 'Request', machine.request.intent, [machine.request.decision, query].filter(Boolean).join(' '));
-  const routerLabel = { bought: fixture ? 'Would buy (fixture)' : 'Bought', refused: 'Refused', failed: 'Failed' }[machine.router.status];
-  detail(data, 'Router', element('strong', routerLabel), machine.router.reason);
+  const { status, code, reason, boughtCount } = machine.router;
+  const routerLabel = status === 'failed' && code === 'charge_unknown' ? 'Charge outcome unknown'
+    : { bought: fixture ? 'Would buy (fixture)' : 'Bought', refused: 'Refused', failed: 'Failed' }[status];
+  const progress = status !== 'bought' && boughtCount ? ` · ${boughtCount} ${fixture ? 'simulated' : 'paid'} before stopping` : '';
+  detail(data, 'Router', element('strong', routerLabel + progress), reason);
   const median = machine.value !== null && machine.verdict !== 'AGREE' ? ' median' : '';
   detail(data, 'Value', `${valueWithUnit(machine.value, machine.unit)}${median}`);
   detail(data, 'Cost / quota', `${testUsdc(machine.costUsd)} / ${testUsdc(machine.quotaUsd)}`, null, 'lane-cost');
@@ -85,7 +88,8 @@ function receipt(row, fixture) {
 }
 
 function render(run) {
-  const { budget, usefulOutcomes, costPerUsefulOutcomeUsd, receipts } = run;
+  const { budget, pendingCharges, usefulOutcomes, costPerUsefulOutcomeUsd, receipts } = run;
+  const overcharge = receipts.find(({ fieldStatus }) => fieldStatus === 'charge_exceeded');
   const fixture = run.mode === 'fixture';
   const label = byId('run-label');
   const link = element('a', 'Run JSON');
@@ -98,6 +102,12 @@ function render(run) {
   if (fixture) {
     result.dataset.state = 'fixture';
     result.textContent = 'OFFLINE FIXTURE · nothing was bought';
+  } else if (pendingCharges) {
+    result.dataset.state = 'charge-unknown';
+    result.textContent = `Charge outcome unknown · ${testUsdc(pendingCharges.reservedUsd)} reserved · purchases stopped`;
+  } else if (overcharge) {
+    result.dataset.state = 'charge-exceeded';
+    result.textContent = `Reported charge of ${testUsdc(overcharge.costUsd)} exceeded a limit · purchases stopped`;
   } else if (run.mode === 'testnet' && receipts.length) {
     result.dataset.state = 'live';
     const time = run.completedAt.replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC');
@@ -116,7 +126,8 @@ function render(run) {
   const progress = byId('budget-progress');
   progress.max = budget.limitUsd || 1;
   progress.value = Math.min(budget.spentUsd, budget.limitUsd);
-  byId('budget-detail').textContent = `${testUsdc(budget.remainingUsd)} remaining`;
+  const reserved = pendingCharges ? ` · ${testUsdc(pendingCharges.reservedUsd)} reserved` : '';
+  byId('budget-detail').textContent = `${testUsdc(budget.remainingUsd)} remaining${reserved}`;
 
   byId('lanes-empty').hidden = true;
   byId('lanes').replaceChildren(...run.machines.map((machine) => lane(machine, receipts, fixture)));
@@ -125,7 +136,8 @@ function render(run) {
   byId('receipt-table').hidden = !receipts.length;
   const empty = byId('receipts-empty');
   empty.hidden = receipts.length > 0;
-  empty.textContent = fixture ? 'No simulated receipts for this run.' : 'No paid answers or receipts for this run.';
+  empty.textContent = fixture ? 'No simulated receipts for this run.'
+    : pendingCharges ? 'No confirmed receipts for this run.' : 'No paid answers or receipts for this run.';
   byId('receipt-rows').replaceChildren(...receipts.map((row) => receipt(row, fixture)));
 }
 
@@ -146,7 +158,7 @@ function updateCap() {
   const amount = Number(cap.toFixed(2)) === cap ? cap.toFixed(2) : String(cap);
   byId('spend-notice').textContent = runMode === 'fixture'
     ? 'Offline fixture: nothing is bought and no test USDC is spent. Set TELEGRAPH_API_KEY on the server for a live testnet run.'
-    : `Spends test USDC on Telegraph testnet (no real money). Up to ${amount} test USDC per run.`;
+    : `Spends test USDC on Telegraph testnet (no real money). Bid budget per run is ${amount} test USDC. A reported charge can exceed the bid.`;
 }
 
 async function loadConfig() {
@@ -198,7 +210,8 @@ byId('run-form').addEventListener('submit', async (event) => {
   setStatus('Running the fleet…');
   try {
     const response = await fetch('/api/run', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+      body: JSON.stringify(data),
     });
     const result = await response.json();
     if (!response.ok) {

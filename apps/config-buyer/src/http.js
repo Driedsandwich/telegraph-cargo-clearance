@@ -1,5 +1,6 @@
-import { matchesRunToken } from '../../../packages/core/src/run_guard.js';
+import { matchesRunToken, runOnce, RunRequestError } from '../../../packages/core/src/run_guard.js';
 import { run } from './run.js';
+import { dataDir, getRun } from './storage.js';
 import { InputError } from './tasks.js';
 
 const MAX_BYTES = 16 * 1024;
@@ -73,10 +74,13 @@ export async function handleRun(req, res, options) {
   }
   try {
     const input = await readInput(req);
-    sendJson(res, 200, await run(input, options));
+    const root = options?.root ?? dataDir();
+    const result = await runOnce({ key: req.headers?.['idempotency-key'], input, directory: root, app: 'config-buyer',
+      run: (runId) => run(input, { ...options, root, runId }), read: (runId) => getRun(root, runId) });
+    sendJson(res, 200, result);
   } catch (error) {
     if (error instanceof InputError) sendError(res, 400, error.message);
-    else if (error instanceof HttpError) sendError(res, error.status, error.message);
+    else if (error instanceof HttpError || error instanceof RunRequestError) sendError(res, error.status, error.message);
     else sendError(res, 500, 'Run could not be completed. Check local storage and budget configuration.');
   }
 }

@@ -19,6 +19,14 @@
       "properties": {
         "runId": { "type": "string", "format": "uuid" },
         "completedAt": { "type": "string", "format": "date-time" },
+        "pendingCharges": {
+          "type": "object", "additionalProperties": false, "required": ["count", "reservedUsd", "reason"],
+          "properties": {
+            "count": { "type": "integer", "minimum": 1 },
+            "reservedUsd": { "$ref": "#/$defs/money" },
+            "reason": { "const": "charge_unknown" }
+          }
+        },
         "network": { "const": "testnet" },
         "mode": { "enum": ["fixture", "testnet"] },
         "scenario": { "enum": ["balanced", "tight-budget", "guardrails"] },
@@ -75,6 +83,7 @@
           "properties": {
             "status": { "enum": ["bought", "refused", "failed"] },
             "code": { "type": "string" },
+            "boughtCount": { "type": "integer", "minimum": 0 },
             "reason": { "type": "string" }
           }
         },

@@ -1,7 +1,7 @@
 import { configuredBudgetCaps } from '../../../packages/core/src/budget.js';
-import { matchesRunToken } from '../../../packages/core/src/run_guard.js';
+import { matchesRunToken, runOnce, RunRequestError } from '../../../packages/core/src/run_guard.js';
 import { InputError } from './input.js';
-import { runFleet } from './run.js';
+import { ledgerDirectory, readRun, runFleet } from './run.js';
 
 const maxBody = 16 * 1024;
 
@@ -55,7 +55,7 @@ async function bodyOf(req) {
 }
 
 /** Shared HTTP endpoint for Node and Vercel. */
-export async function postRun(req, res, run = (input) => runFleet(input, { mode: serverMode() })) {
+export async function postRun(req, res, run = runFleet) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return json(res, 405, { error: 'Use POST with a JSON run input.' });
@@ -72,9 +72,13 @@ export async function postRun(req, res, run = (input) => runFleet(input, { mode:
   }
   if (input === null) return json(res, 400, { error: 'Send a JSON object no larger than 16 KiB.' });
   try {
-    return json(res, 200, await run(input));
+    const directory = ledgerDirectory();
+    const result = await runOnce({ key: req.headers?.['idempotency-key'], input, directory, app: 'fleet-budget',
+      run: (runId) => run(input, { mode: serverMode(), directory, runId }), read: (runId) => readRun(runId, directory) });
+    return json(res, 200, result);
   } catch (error) {
     if (error instanceof InputError) return json(res, 400, { error: error.message });
+    if (error instanceof RunRequestError) return json(res, error.status, { error: error.message });
     return json(res, 500, { error: 'The run could not be completed. Check router settings and ledger storage.' });
   }
 }

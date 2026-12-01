@@ -39,9 +39,9 @@ function containsSecret(value, secret) {
  * verify eligible candidates locally. CLI, HTTP, and Vercel share this entry.
  * @param {unknown} input
  * @param {{ root?: string, fetchImpl?: typeof fetch, verifierOptions?: Parameters<typeof verifyCandidate>[2],
- *   budgetCaps?: ConstructorParameters<typeof Budget>[0] }} [options]
+ *   budgetCaps?: ConstructorParameters<typeof Budget>[0], runId?: string }} [options]
  */
-export async function run(input, { root = dataDir(), fetchImpl, verifierOptions, budgetCaps } = {}) {
+export async function run(input, { root = dataDir(), fetchImpl, verifierOptions, budgetCaps, runId = randomUUID() } = {}) {
   const task = resolveTask(input);
   const key = process.env.TELEGRAPH_API_KEY;
   if (key && containsSecret(task, key)) {
@@ -52,9 +52,9 @@ export async function run(input, { root = dataDir(), fetchImpl, verifierOptions,
     const redacted = text.replaceAll(key, '[REDACTED]');
     return redacted.includes(key) ? '' : redacted;
   };
-  const budget = new Budget(budgetCaps, dayStore(root));
+  const daily = dayStore(root);
+  const budget = new Budget(budgetCaps, daily);
   const telegraph = new Telegraph({ fetchImpl });
-  const runId = randomUUID();
   const ledger = new Ledger(root);
   const params = { question: task.question };
 
@@ -67,16 +67,17 @@ export async function run(input, { root = dataDir(), fetchImpl, verifierOptions,
       result.issues.push({ input: 'TELEGRAPH_API_KEY', code: 'missing_key', minerId: null,
         message: 'Configure the testnet API key before buying answers.' });
     } else {
-      await buyAndVerify({ task, result, telegraph, ledger, budget, params, runId, verifierOptions, hideKey });
+      await buyAndVerify({ task, result, telegraph, ledger, daily, budget, params, runId, verifierOptions, hideKey });
     }
   } finally {
+    if (budget.pendingCharges) result.pendingCharges = budget.pendingCharges;
     result.completedAt = new Date().toISOString();
     ledger.close(savedResult(result));
   }
   return { ...result, ...dashboard(root) };
 }
 
-async function buyAndVerify({ task, result, telegraph, ledger, budget, params, runId, verifierOptions, hideKey }) {
+async function buyAndVerify({ task, result, telegraph, ledger, daily, budget, params, runId, verifierOptions, hideKey }) {
   let minerIds;
   try {
     const picked = await pickMiners(telegraph, INTENT, 2, runId);
@@ -107,21 +108,29 @@ async function buyAndVerify({ task, result, telegraph, ledger, budget, params, r
         const candidate = fieldStatus.answer === 'ok' && answer?.length <= 8_000
           ? mapAnswer(answer, task.candidates) : null;
         statuses.set(minerId, fieldStatus);
-        const payments = Array.isArray(purchase.payments)
-          ? purchase.payments.filter((p) => typeof p?.receipt_hash === 'string' && p.receipt_hash.length <= 300)
-          : [];
-        const signalHash = typeof purchase.signalHash === 'string' && purchase.signalHash.length <= 300
-          ? purchase.signalHash : null;
-        return { ...purchase, minerId, payments, signalHash,
+        return { ...purchase,
           result: { candidate, answer: textPreview(answer, 4_000), sources: sourcesPreview(sources),
             brief: textPreview(brief, 2_000) },
           fieldStatus: { ...fieldStatus, candidate: candidate === null ? 'unusable' : 'ok' } };
       },
     },
     budget,
+    beginPurchase(event) {
+      try {
+        return ledger.beginPurchase(event);
+      } catch (error) {
+        daily.invalidate(event.budgetDay);
+        throw error;
+      }
+    },
     ledger: {
       add(event) {
-        ledger.add(event);
+        try {
+          ledger.add(event);
+        } catch (error) {
+          daily.invalidate(event.budgetDay);
+          throw error;
+        }
         if (event.kind) {
           const detail = event.reason ? ` (${event.reason})` : '';
           result.issues.push({ input: 'purchase', code: event.kind, minerId: event.minerId,

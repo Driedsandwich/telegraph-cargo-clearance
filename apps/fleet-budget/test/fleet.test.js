@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Ledger } from '../../../packages/core/src/ledger.js';
 import { Telegraph } from '../../../packages/core/src/telegraph.js';
+import { startPage } from '../../test-support/web.js';
 import { fixtureFetch } from '../src/fixture.js';
 import { InputError } from '../src/input.js';
 import { readRun, runFleet } from '../src/run.js';
@@ -211,6 +212,67 @@ test('a lost purchase response halts Fleet purchases for all later machines', as
   assert.equal(events(result.runId).find(({ step }) => step === 'rover.minerAsk').reservedUsd, 0.01);
 });
 
+test('Fleet shows an unknown charge in the headline and the remaining budget', async (t) => {
+  const input = balanced();
+  const { run, fetchImpl } = setup(t, input);
+  const previousKey = process.env.TELEGRAPH_API_KEY;
+  process.env.TELEGRAPH_API_KEY = fixtureKey;
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.TELEGRAPH_API_KEY;
+    else process.env.TELEGRAPH_API_KEY = previousKey;
+  });
+  const result = await run({ mode: 'testnet', fetchImpl(url, init) {
+    if (init.method === 'POST') throw new Error('Lost response');
+    return fetchImpl(url, init);
+  } });
+  assert.deepEqual(result.pendingCharges, { count: 1, reservedUsd: 0.01, reason: 'charge_unknown' });
+  const page = await startPage(new URL('../web/app.js', import.meta.url), {
+    '/api/config': { mode: 'testnet', perRunCapTestUsdc: 0.30 },
+    '/examples/balanced.json': input, '/api/run': result,
+  }, (get) => { get('scenario').value = 'balanced'; });
+  await page.event('run-form', 'submit');
+  assert.match(page.get('run-result').textContent, /^Charge outcome unknown · 0\.01 test USDC reserved · purchases stopped$/);
+  assert.equal(page.get('budget-detail').textContent, '0.09 test USDC remaining · 0.01 test USDC reserved');
+});
+
+test('Fleet reports a partial purchase as stopped with its receipt still visible', async (t) => {
+  const input = only(balanced(), ['rover']);
+  const { run, fetchImpl } = setup(t, input);
+  const result = await run({ fetchImpl(url, init) {
+    if (url.endsWith('/ask/route-b')) throw new Error('Lost response');
+    return fetchImpl(url, init);
+  } });
+  const [rover] = result.machines;
+  assert.equal(rover.verdict, 'UNKNOWN');
+  assert.equal(rover.action, rover.request.safeAction);
+  assert.equal(rover.router.status, 'failed');
+  assert.equal(rover.router.code, 'charge_unknown');
+  assert.equal(rover.router.boughtCount, 1);
+  assert.match(rover.router.reason, /charge_unknown/);
+  assert.deepEqual(result.receipts.map(({ receiptHashes }) => receiptHashes), [['receipt-route-a']]);
+  const page = await startPage(new URL('../web/app.js', import.meta.url), {
+    '/api/config': { mode: 'fixture', perRunCapTestUsdc: 0.30 },
+    '/examples/balanced.json': input, '/api/run': result,
+  }, (get) => { get('scenario').value = 'balanced'; });
+  await page.event('run-form', 'submit');
+  assert.match(page.get('lanes').textContent, /Charge outcome unknown · 1 simulated before stopping/);
+  assert.match(page.get('receipt-rows').textContent, /receipt-route-a/);
+});
+
+test('Fleet prioritizes a partial daily budget refusal over initial approval', async (t) => {
+  const previous = process.env;
+  process.env = { ...previous, BUDGET_PER_DAY_USD: '0.01' };
+  t.after(() => { process.env = previous; });
+  const { run, calls } = setup(t, only(balanced(), ['rover']));
+  const result = await run();
+  assert.equal(calls.filter(({ method }) => method === 'POST').length, 1);
+  const { router } = result.machines[0];
+  assert.equal(router.status, 'refused');
+  assert.equal(router.code, 'per_day');
+  assert.equal(router.boughtCount, 1);
+  assert.match(router.reason, /daily cap/);
+});
+
 test('Fleet keeps the safe action when a paid route answer is pending verification', async (t) => {
   const { run, fetchImpl } = setup(t, only(balanced(), ['rover']));
   const result = await run({
@@ -225,6 +287,28 @@ test('Fleet keeps the safe action when a paid route answer is pending verificati
   assert.equal(result.machines[0].router.code, 'pending_verification');
   assert.equal(result.receipts[0].fieldStatus, 'pending_verification');
   assert.equal(result.receipts[0].value, null);
+});
+
+test('Fleet cannot use a paid answer with one of its two receipts missing', async (t) => {
+  const { run, events, fetchImpl } = setup(t, only(balanced(), ['rover']));
+  const result = await run({ async fetchImpl(url, init) {
+    const response = await fetchImpl(url, init);
+    if (!url.endsWith('/route-a')) return response;
+    return Response.json({ ...await response.json(), fulfillment: { payments: [
+      { amount_uusdc: 5000, receipt_hash: 'receipt-route-a' }, { amount_uusdc: 5000 },
+    ] } });
+  } });
+  const [rover] = result.machines;
+  assert.equal(rover.verdict, 'UNKNOWN');
+  assert.equal(rover.value, null);
+  assert.equal(rover.action, rover.request.safeAction);
+  assert.equal(result.budget.spentUsd, 0.02);
+  assert.deepEqual(result.receipts[0].receiptHashes, ['receipt-route-a']);
+  const row = events(result.runId).find(({ step }) => step === 'rover.minerAsk');
+  assert.equal(row.costUsd, 0.01);
+  assert.equal(row.kind, 'pending_verification');
+  assert.equal(row.paymentCount, 2);
+  assert.equal(row.missingReceiptCount, 1);
 });
 
 test('Fleet reports and records a one-unit overbid and stops later purchases', async (t) => {
