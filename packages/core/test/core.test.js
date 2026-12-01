@@ -673,3 +673,11 @@ test('pickMiners is seeded, keeps the leading pair, and explores outside the top
   assert.ok(['m4', 'm5'].includes(selected[2]));
   assert.deepEqual(await pickMiners(telegraph, intent, 8, 'alice'), miners.map(({ id }) => id));
 });
+
+test('a miner-side upstream failure is unpaid, other 5xx stay unknown', async () => {
+  const upstream = mockClient(() => Response.json({ error: 'upstream call failed: status 500', miner_id: '93138' }, { status: 500 }));
+  const failed = await upstream.telegraph.minerAsk('93138', { intent });
+  assert.equal(failed.chargeStatus, 'unpaid');
+  const other = mockClient(() => new Response('gateway down', { status: 502 }));
+  assert.equal((await other.telegraph.minerAsk('93138', { intent })).chargeStatus, 'unknown');
+});
