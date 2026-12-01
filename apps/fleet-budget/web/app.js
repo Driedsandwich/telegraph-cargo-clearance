@@ -8,6 +8,7 @@ const formatTestAmount = new Intl.NumberFormat('en-US', { minimumFractionDigits:
 const testUsdc = (value) => `${formatTestAmount.format(value)} test USDC`;
 const editInput = byId('edit-input');
 let runCap;
+let runMode = 'fixture';
 const valueWithUnit = (value, unit) => value === null ? 'Unavailable' : `${formatNumber.format(value)} ${unit}`;
 const names = { balanced: 'Balanced shift', 'tight-budget': 'Tight budget', guardrails: 'Guardrails' };
 
@@ -143,7 +144,9 @@ function updateCap() {
     // The configured ceiling is still available while the input is being edited.
   }
   const amount = Number(cap.toFixed(2)) === cap ? cap.toFixed(2) : String(cap);
-  byId('spend-notice').textContent = `Spends test USDC on Telegraph testnet (no real money). Up to ${amount} test USDC per run.`;
+  byId('spend-notice').textContent = runMode === 'fixture'
+    ? 'Offline fixture: nothing is bought and no test USDC is spent. Set TELEGRAPH_API_KEY on the server for a live testnet run.'
+    : `Spends test USDC on Telegraph testnet (no real money). Up to ${amount} test USDC per run.`;
 }
 
 async function loadConfig() {
@@ -152,6 +155,7 @@ async function loadConfig() {
   const { mode, perRunCapTestUsdc } = await response.json();
   if (!['fixture', 'testnet'].includes(mode) || !Number.isFinite(perRunCapTestUsdc)) throw new Error();
   runCap = perRunCapTestUsdc;
+  runMode = mode;
   byId('run-mode').textContent = mode === 'fixture' ? 'Offline fixture' : 'Live testnet';
 }
 

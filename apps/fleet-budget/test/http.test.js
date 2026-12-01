@@ -143,10 +143,10 @@ test('console discloses mode and effective cap and identifies fixture, live and 
   });
 
   assert.equal(get('run-mode').textContent, 'Offline fixture');
-  assert.match(get('spend-notice').textContent, /Up to 0\.07 test USDC per run/);
+  assert.match(get('spend-notice').textContent, /Offline fixture: nothing is bought/);
   get('run-input').value = '{"budgetUsd":0.021}';
   await event('run-input', 'input');
-  assert.match(get('spend-notice').textContent, /Up to 0\.021 test USDC per run/);
+  assert.match(get('spend-notice').textContent, /Offline fixture: nothing is bought/);
   await event('edit-input', 'click');
   assert.equal(get('edit-input').attributes['aria-expanded'], 'true');
 
@@ -164,4 +164,20 @@ test('console discloses mode and effective cap and identifies fixture, live and 
   await event('run-form', 'submit');
   assert.equal(get('run-result').textContent, 'No purchase completed');
   assert.equal(get('receipt-table').hidden, true);
+});
+
+test('live testnet mode shows the effective per-run cap next to the run button', async () => {
+  const { get, event } = await startPage(new URL('../web/app.js', import.meta.url), {
+    '/api/config': { mode: 'testnet', perRunCapTestUsdc: 0.30 },
+    '/examples/guardrails.json': { budgetUsd: 0.07 },
+    '/api/run': () => ({}),
+  }, (get) => {
+    get('scenario').value = 'guardrails';
+    get('input-panel').hidden = true;
+  });
+  assert.equal(get('run-mode').textContent, 'Live testnet');
+  assert.match(get('spend-notice').textContent, /Spends test USDC on Telegraph testnet \(no real money\)\. Up to 0\.07 test USDC per run/);
+  get('run-input').value = '{"budgetUsd":0.021}';
+  await event('run-input', 'input');
+  assert.match(get('spend-notice').textContent, /Up to 0\.021 test USDC per run/);
 });
