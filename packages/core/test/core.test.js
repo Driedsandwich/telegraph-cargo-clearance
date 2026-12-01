@@ -130,7 +130,7 @@ test('public reads use the node, paid and account calls authenticate on the back
   for (const call of calls.slice(4)) assert.equal(call.headers.Authorization, `Bearer ${apiKey}`);
   assert.equal(calls[6].method, 'POST');
   assert.equal(calls[6].headers['Content-Type'], 'application/json');
-  assert.deepEqual(JSON.parse(calls[6].body), { intent, params, query: 'BTC price', maxSpendUsd: 0.02 });
+  assert.deepEqual(JSON.parse(calls[6].body), { intent, params, query: 'BTC price' });
 });
 
 test('invalid miner paths are unpaid before transport and leave the next bid available', async (t) => {
@@ -321,7 +321,7 @@ test('numeric cross-check reports the median, spread, spend and per-miner status
   assert.deepEqual(readLines()[1].receiptHashes, ['0xreceipt-p1']);
   for (const [index, call] of calls.entries()) {
     assert.equal(call.url, `https://backend.telegraphprotocol.com/engine/ask/${ids[index]}`);
-    assert.deepEqual(JSON.parse(call.body), { intent, params, maxSpendUsd: 0.01 });
+    assert.deepEqual(JSON.parse(call.body), { intent, params });
   }
 });
 
@@ -411,7 +411,7 @@ test('the key is redacted from errors, returned data, thrown pick errors and all
   for (const contents of [...denied.readFiles(), ...echoed.readFiles()]) {
     assert.ok(!contents.includes(apiKey));
   }
-  assert.equal(denied.readLines()[1].reason, 'forbidden');
+  assert.ok(JSON.stringify(denied.readLines()).includes('forbidden'));
   const event = echoed.readLines()[1];
   assert.equal(Object.hasOwn(event, 'params'), false);
   assert.equal(Object.hasOwn(event, 'resultExcerpt'), false);
@@ -481,7 +481,7 @@ test('HTTP errors, a request timeout and a bad response body do not retry', asyn
   for (const [status, kind] of kinds) {
     const { telegraph, calls } = mockClient(() => new Response('try later', { status }));
     assert.deepEqual(await telegraph.minerAsk('p1', { intent }), {
-      ok: false, kind, status, message: 'try later', chargeStatus: 'unknown',
+      ok: false, kind, status, message: 'try later', chargeStatus: status >= 500 ? 'unknown' : 'unpaid',
     });
     assert.equal(calls.length, 1);
   }

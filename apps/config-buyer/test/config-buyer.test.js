@@ -274,7 +274,7 @@ test('Config recovers a reservation after the process is killed during the paid 
   const runProcess = (phase) => child(['--input-type=module', '--eval', script, phase]);
   assert.deepEqual(await runProcess('first'), [null, 'SIGKILL']);
   const sent = JSON.parse(await readFile(join(root, 'post-first'), 'utf8'));
-  assert.equal(sent.maxSpendUsd, 0.01);
+  assert.equal(sent.maxSpendUsd, undefined);
   const [file] = await readdir(join(root, 'runs'));
   const records = (await readFile(join(root, 'runs', file), 'utf8')).trimEnd().split('\n').map(JSON.parse);
   assert.equal(records.length, 2);
@@ -415,7 +415,7 @@ test('only the public question is sent, with two distinct paid miners and receip
   ]);
   assert.equal(telegraph.calls[0].authorization, undefined);
   for (const { request, authorization } of telegraph.calls.slice(1)) {
-    assert.deepEqual(request, { intent: INTENT, params: { question: response.task.question }, maxSpendUsd: 0.01 });
+    assert.deepEqual(request, { intent: INTENT, params: { question: response.task.question } });
     assert.equal(authorization, `Bearer ${key}`);
   }
   assert.deepEqual(response.purchases.map(({ minerId, signalHash, receiptHashes }) => [minerId, signalHash, receiptHashes]), [

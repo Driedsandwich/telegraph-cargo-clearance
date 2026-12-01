@@ -83,6 +83,15 @@ async function readPaidResponse(response) {
     if (key === 'cost_usd' && typeof value === 'number') sources.set(this, context?.source);
     return value;
   });
+  // The backend wraps the paid answer as { result: {...cost_usd, signal_hash}, receipt: {...receipt_hash} }.
+  if (data && typeof data === 'object' && data.result && typeof data.result === 'object'
+      && Object.hasOwn(data.result, 'cost_usd') && !Object.hasOwn(data, 'cost_usd')) {
+    const inner = data.result;
+    const payments = Array.isArray(inner.fulfillment?.payments) ? inner.fulfillment.payments
+      : data.receipt && typeof data.receipt === 'object' ? [data.receipt] : [];
+    return { data: { ...inner, receipt: data.receipt, fulfillment: { ...(inner.fulfillment ?? {}), payments } },
+      costSource: sources.get(inner) };
+  }
   return { data, costSource: sources.get(data) };
 }
 
@@ -188,7 +197,8 @@ export class Telegraph {
 
   async #request(base, path, { authorized = false, body } = {}) {
     const paid = body !== undefined;
-    const fail = (kind, status, message, unpaid = status === 402) => ({
+    // A 4xx other than a timeout is rejected before the miner runs, so nothing was charged.
+    const fail = (kind, status, message, unpaid = status === 402 || (status >= 400 && status < 500 && status !== 408)) => ({
       ...this.#failure(kind, status, message),
       ...(paid ? { chargeStatus: unpaid ? 'unpaid' : 'unknown' } : {}),
     });
@@ -205,7 +215,9 @@ export class Telegraph {
       }
       headers['Content-Type'] = 'application/json';
       try {
-        encodedBody = JSON.stringify(body);
+        // The cap is enforced locally before sending; the backend rejects an unknown maxSpendUsd field.
+        const { maxSpendUsd: _cap, ...wire } = body;
+        encodedBody = JSON.stringify(wire);
       } catch (error) {
         return fail('bad_request', null, errorMessage(error, 'Could not encode request'), true);
       }

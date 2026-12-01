@@ -96,7 +96,7 @@ test('CLEAR buys three sanctions and two corridor answers through the core picke
   assert.equal(asks[3].id, 'm1');
   assert.match(asks[4].id, /^m[345]$/);
   for (const ask of asks) {
-    assert.equal(ask.maxSpendUsd, 0.01);
+    assert.equal(ask.maxSpendUsd, undefined);
     assert.deepEqual(ask.params, ask.intent === sanctions ? { name: ticket.counterparty } : {
       event: 'As of 2026-11-27, is commercial shipping between Port Hedland and Qingdao suspended or closed?',
     });
