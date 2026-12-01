@@ -13,7 +13,7 @@ Config Buyer helps a coding assistant resolve a version-specific Node.js setting
 
 #### Public summary
 
-When a coding assistant cannot settle a version-specific Node.js configuration fact locally, Config Buyer pays two Telegraph miners for answers and tests the resulting candidate in a disposable copy of a sample project. Miner text is never executed: each answer must map to an allowlisted setting, and disagreement or uncertainty puts the change on hold. The app records purchases and counts spending on failed answers when reporting test USDC per verified configuration. This is an Apps & Agents hackathon entry for Mission 10, Model Economy, running on testnet. Run evidence: [FILL: report link]. Developers can try [FILL: repository link] and contribute a documented configuration case or reproducible failure.
+When a coding assistant cannot settle a version-specific Node.js configuration fact locally, Config Buyer pays two Telegraph miners for answers and tests the resulting candidate in a disposable copy of a sample project. Miner text is never executed: each answer must map to an allowlisted setting, and disagreement or uncertainty puts the change on hold. The app records purchases and counts spending on failed answers when reporting test USDC per verified configuration. This is an Apps & Agents hackathon entry for Mission 10, Model Economy, running on testnet. Run evidence: [FILL: report link]. Developers can try https://github.com/Driedsandwich/telegraph-receipts/tree/main/apps/config-buyer and contribute a documented configuration case or reproducible failure.
 
 #### 1. Who is it for, and how often do they have this problem?
 
@@ -33,7 +33,7 @@ The intended value is a configuration decision backed by purchase records and a 
 
 #### 5. How can someone try it, and who maintains it?
 
-Start with [FILL: repository and beginner setup link], install [FILL: supported runtime and dependencies], and run [FILL: sample configuration request] on [FILL: actual testnet and chain identifier]. Set explicit per-call, per-run and daily budgets, then inspect the miner responses, receipts, candidate mapping and local-check output. The maintainer is [FILL: name and contact]; a useful first contribution is a version-specific case with an expected result and a reproducible check.
+Start with https://github.com/Driedsandwich/telegraph-receipts (README and docs/TUTORIAL.md), install Node.js 22 or later (no third-party runtime dependencies), and run the catalogue task "Set V8 old space to 128 MiB" (tasks/heap-limit.json) on Telegraph testnet (devnode.telegraphprotocol.com), paying test USDC from an Anjoman escrow on Ethereum Sepolia (chain ID 11155111). Set explicit per-call, per-run and daily budgets, then inspect the miner responses, receipts, candidate mapping and local-check output. The maintainer is Shintaku Era (GitHub user Driedsandwich), through the repository issue tracker; a useful first contribution is a version-specific case with an expected result and a reproducible check.
 
 **Shared-code disclosure:** This app reuses the Telegraph client, budget guard, append-only receipt ledger and ranked-miner cross-check also used by Cargo Clearance and Fleet Budget.
 **Remaining form fields to complete separately for each entry:**
