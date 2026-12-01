@@ -1,5 +1,7 @@
 # Telegraph Receipts
 
+> **Cargo Clearance entry** (Mission 08 Commodities, Telegraph Hackathon Season II, Apps track). The app lives in [`apps/cargo-clearance`](apps/cargo-clearance). It shares `packages/core` with two sibling entries, so this repository carries the same workspace as [telegraph-receipts](https://github.com/Driedsandwich/telegraph-receipts). Demo video: [cargo-clearance.mp4](https://github.com/Driedsandwich/telegraph-receipts/releases/download/demo-videos-h2/cargo-clearance.mp4).
+
 Three Telegraph Hackathon Season II Apps & Agents entries use testnet intelligence to make decisions with traceable costs. Each app asks named miners, checks the answers it can use, and records purchase attempts, reported charges and available evidence.
 
 | App | Mission | What to inspect |
